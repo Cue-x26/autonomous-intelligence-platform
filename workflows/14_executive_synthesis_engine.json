@@ -1,0 +1,689 @@
+{
+  "name": "14 - Executive Synthesis Engine (Agents 8 & 9 + Scoring)",
+  "nodes": [
+    {
+      "id": "895919f9-f8a2-5764-b011-07a0a288aab8",
+      "name": "Sub-workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        280
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "3ab8ccb2-bafd-5492-9dbe-bf09dc01af0b",
+      "name": "Manual Test Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        460
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "b8c22d89-7da7-5aa8-a0c1-811b69859ca9",
+      "name": "Load Scoring Weights & Alert Thresholds",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        240,
+        360
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  (SELECT config_value FROM configuration WHERE config_key = 'intelligence_score_weights') AS score_weights,\n  (SELECT config_value FROM configuration WHERE config_key = 'alert_thresholds') AS alert_thresholds,\n  (SELECT config_value FROM configuration WHERE config_key = 'llm_pricing_usd_per_1m') AS llm_pricing,\n  (SELECT config_value->>'alerts' FROM configuration WHERE config_key = 'email_recipients') AS alert_email;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "2e81c357-780a-50f7-977c-479f509f783a",
+      "name": "Prepare Agent 8 Red-Team Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const safeAll = (n) => { try { return $(n).all(); } catch { return []; } };\nconst dossier = safeAll('Sub-workflow Trigger')[0]?.json || safeAll('Manual Test Trigger')[0]?.json || {};\nconst cfg = $input.first()?.json || {};\nconst redSys = \"# Agent 8: Red-Team Reviewer System Prompt\\n\\nYou are an adversarial Red-Team Reviewer tasked with stress-testing the multi-agent research dossier before executive synthesis.\\n\\n## Responsibilities\\n1. Challenge every strong claim: does the evidence actually support it?\\n2. Identify confirmation bias, vendor hype, or uncritical press-release repetition.\\n3. Propose alternative explanations for the development.\\n4. Highlight missing evidence, unverified benchmarks, or hidden operational costs.\\n5. Audit proposed opportunities: are they realistic or wishful thinking?\\n6. Recommend confidence adjustments (bounded between -30 and +10).\\n\\n## Required JSON Output Schema\\n```json\\n{\\n  \\\"overall_skepticism_level\\\": \\\"low|moderate|high\\\",\\n  \\\"challenges\\\": [\\n    {\\\"target_claim\\\": \\\"string\\\", \\\"critique\\\": \\\"string\\\", \\\"alternative_explanation\\\": \\\"string\\\", \\\"severity\\\": \\\"low|medium|high\\\"}\\n  ],\\n  \\\"confirmation_bias_flags\\\": [\\\"string\\\"],\\n  \\\"missing_evidence\\\": [\\\"string\\\"],\\n  \\\"opportunity_critiques\\\": [\\\"string\\\"],\\n  \\\"recommended_confidence_adjustment\\\": 0,\\n  \\\"should_downgrade_verification\\\": false\\n}\\n```\\nOutput ONLY valid JSON.\\n\";\nconst model = $env.GEMINI_SYNTHESIS_MODEL || 'gemini-2.5-pro';\nconst payload = `Dossier for Red-Team Review:\nTitle: ${dossier.title}\nURL: ${dossier.canonical_url} (Source Tier: ${dossier.source_tier})\nResearch Analysis: ${JSON.stringify(dossier.research_analysis || {}).slice(0, 3500)}\nFact Verification: ${JSON.stringify(dossier.fact_verification || {}).slice(0, 3000)}\nTechnical Analysis: ${JSON.stringify(dossier.technical_analysis || {}).slice(0, 2500)}\nBusiness Strategy: ${JSON.stringify(dossier.business_strategy || {}).slice(0, 2500)}\nOpportunities: ${JSON.stringify(dossier.opportunity_discovery || {}).slice(0, 2500)}`;\nreturn [{ json: {\n  dossier, cfg, _model_name: model, _started_ms: Date.now(),\n  _red_body: {\n    systemInstruction: { parts: [{ text: redSys }] },\n    contents: [{ role: 'user', parts: [{ text: payload }] }],\n    generationConfig: { temperature: 0.25, maxOutputTokens: 6144, responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 1024 } }\n  }\n} }];"
+      }
+    },
+    {
+      "id": "2b43abe1-93c0-59dc-a306-786b74466f39",
+      "name": "Call Gemini Agent 8 (Red-Team)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        360
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json._model_name }}:generateContent",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json._red_body) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CRED_GEMINI_API",
+          "name": "Gemini API Header Auth"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "73567818-b5f4-5567-a282-9cb76db35cd0",
+      "name": "Prepare Agent 9 Executive Synthesis Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const prev = $('Prepare Agent 8 Red-Team Prompt').first().json;\nconst rtResp = $input.first()?.json || {};\nconst raw = (rtResp?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim().replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/, '').trim();\nlet redTeam = { overall_skepticism_level: 'moderate', challenges: [], recommended_confidence_adjustment: 0, should_downgrade_verification: false };\nlet rtOk = false;\ntry { const parsedRt = JSON.parse(raw); if (parsedRt && typeof parsedRt === 'object') { redTeam = parsedRt; rtOk = true; } } catch {}\n\n// Capture Agent 8 usage telemetry for agent_runs logging (M-04)\nconst rtu = rtResp?.usageMetadata || {};\nconst rtIn = Number(rtu.promptTokenCount || 0), rtOut = Number(rtu.candidatesTokenCount || 0) + Number(rtu.thoughtsTokenCount || 0);\nconst pt = prev.cfg?.llm_pricing || {};\nconst rates = pt[prev._model_name] || (prev._model_name.includes('pro') ? { input: 1.25, output: 10.0 } : { input: 0.15, output: 0.60 });\nconst rtCost = Number((((rtIn * Number(rates.input || 0)) + (rtOut * Number(rates.output || 0))) / 1000000).toFixed(6));\nconst rtMeta = {\n  status: rtOk ? 'success' : 'failed',\n  in_tok: rtIn,\n  out_tok: rtOut,\n  est_cost: rtCost,\n  duration_ms: Math.max(1, Date.now() - (prev._started_ms || Date.now())),\n  error_msg: rtOk ? null : String(rtResp.message || rtResp.error?.message || 'Red-Team JSON parse failed').slice(0, 800)\n};\n\nconst synthSys = \"# Agent 9: Executive Synthesis Agent System Prompt\\n\\nYou are the Chief Intelligence Officer synthesizing verified multi-agent research (including Red-Team critiques) into concise, decision-ready executive intelligence.\\n\\n## Non-Negotiable Rules\\n- Strictly separate **verified evidence** from **analysis/speculation**.\\n- Incorporate Red-Team caveats transparently rather than hiding uncertainty.\\n- Eliminate repetition across agents.\\n- Every significant factual claim must map to a provided URL.\\n- Formulate at most 2 falsifiable, time-bound hypotheses (`predictions`) labeled clearly as hypotheses (not facts) for future outcome tracking.\\n\\n## Required JSON Output Schema\\n```json\\n{\\n  \\\"headline\\\": \\\"string (crisp, non-clickbait)\\\",\\n  \\\"executive_summary\\\": \\\"2-3 sentence high-signal summary\\\",\\n  \\\"what_happened\\\": \\\"string\\\",\\n  \\\"what_is_genuinely_new\\\": \\\"string\\\",\\n  \\\"why_it_matters\\\": \\\"string\\\",\\n  \\\"who_is_affected\\\": [\\\"string\\\"],\\n  \\\"technical_implications\\\": \\\"string\\\",\\n  \\\"business_implications\\\": \\\"string\\\",\\n  \\\"risks_and_threats\\\": [\\\"string\\\"],\\n  \\\"action_items\\\": [\\\"string (concrete next steps)\\\"],\\n  \\\"watchlist_items\\\": [\\\"string\\\"],\\n  \\\"speculation_and_uncertainty\\\": \\\"Explicit label of what remains unverified or speculative\\\",\\n  \\\"component_scores\\\": {\\n    \\\"relevance\\\": 0,\\n    \\\"novelty\\\": 0,\\n    \\\"impact\\\": 0,\\n    \\\"urgency\\\": 0\\n  },\\n  \\\"predictions\\\": [\\n    {\\\"hypothesis\\\": \\\"string\\\", \\\"confidence\\\": 0, \\\"evaluation_days\\\": 30}\\n  ],\\n  \\\"graph_edges\\\": [\\n    {\\\"source_type\\\": \\\"company|product|technology\\\", \\\"source_key\\\": \\\"string\\\", \\\"relation\\\": \\\"string\\\", \\\"target_type\\\": \\\"company|product|technology|event\\\", \\\"target_key\\\": \\\"string\\\"}\\n  ]\\n}\\n```\\nOutput ONLY valid JSON.\\n\";\nconst d = prev.dossier;\nconst synthInput = `Article: ${d.title} | ${d.canonical_url}\nHistorical Memory: ${JSON.stringify(d.historical_memory || {}).slice(0, 2500)}\nResearch Analysis: ${JSON.stringify(d.research_analysis || {}).slice(0, 3000)}\nFact Verification: ${JSON.stringify(d.fact_verification || {}).slice(0, 2500)}\nTechnical Analysis: ${JSON.stringify(d.technical_analysis || {}).slice(0, 2500)}\nBusiness Strategy: ${JSON.stringify(d.business_strategy || {}).slice(0, 2500)}\nOpportunities: ${JSON.stringify(d.opportunity_discovery || {}).slice(0, 2500)}\nRED-TEAM CRITIQUE (MUST ADDRESS TRANSPARENTLY): ${JSON.stringify(redTeam).slice(0, 3000)}`;\n\nreturn [{ json: {\n  ...prev,\n  red_team: redTeam,\n  red_team_meta: rtMeta,\n  _synth_started_ms: Date.now(),\n  _synth_body: {\n    systemInstruction: { parts: [{ text: synthSys }] },\n    contents: [{ role: 'user', parts: [{ text: synthInput }] }],\n    generationConfig: { temperature: 0.2, maxOutputTokens: 8192, responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 1024 } }\n  }\n} }];"
+      }
+    },
+    {
+      "id": "7fe1343e-5611-54dd-b946-31fbda7bc96f",
+      "name": "Call Gemini Agent 9 (Synthesis)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        360
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json._model_name }}:generateContent",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json._synth_body) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CRED_GEMINI_API",
+          "name": "Gemini API Header Auth"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "7438fb91-0182-5c4d-8570-544743e728fe",
+      "name": "Deterministic Intelligence Scoring & Packaging",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const prev = $('Prepare Agent 9 Executive Synthesis Prompt').first().json;\nconst resp = $input.first()?.json || {};\nconst isRepairPass = Boolean(resp._is_repair_pass);\nconst raw = isRepairPass\n  ? (resp._repaired_raw || '')\n  : (resp?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim().replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/, '').trim();\nlet syn = null;\ntry { syn = JSON.parse(raw); } catch {\n  const f = raw.indexOf('{'), l = raw.lastIndexOf('}');\n  if (f !== -1 && l > f) { try { syn = JSON.parse(raw.slice(f, l + 1)); } catch { syn = null; } }\n}\nif (!syn || !syn.headline) {\n  return [{ json: { synthesis_ok: false, needs_repair: !isRepairPass && raw.length > 0, raw_text: raw.slice(0, 12000), model_name: prev._model_name, error: 'Malformed synthesis JSON: ' + raw.slice(0, 400) } }];\n}\nconst d = prev.dossier;\nconst fv = d.fact_verification || {};\nconst rt = prev.red_team || {};\nconst rtMeta = prev.red_team_meta || { status: 'failed', in_tok: 0, out_tok: 0, est_cost: 0, duration_ms: 1, error_msg: null };\nconst clamp = v => Math.max(0, Math.min(100, Number(v) || 0));\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');\nconst safeHref = u => /^https?:\\/\\//i.test(String(u || '')) ? esc(u) : '#';\n\n// Deterministic Intelligence Scoring Formula (Section 13)\nconst w = prev.cfg?.score_weights || { relevance: 0.25, novelty: 0.20, impact: 0.20, urgency: 0.15, source_credibility: 0.10, corroboration: 0.10 };\nconst cs = syn.component_scores || {};\nconst relevance = clamp(cs.relevance ?? d.triage_scores_json?.relevance_score ?? 65);\nconst novelty = clamp(cs.novelty ?? d.triage_scores_json?.novelty_score ?? 60);\nconst impact = clamp(cs.impact ?? Math.max(d.triage_scores_json?.technical_impact_score || 0, d.triage_scores_json?.business_impact_score || 0));\nconst urgency = clamp(cs.urgency ?? d.triage_scores_json?.urgency_score ?? 50);\n\nconst tierCred = { 1: 95, 2: 82, 3: 70, 4: 50, 5: 25 };\nconst sourceCred = tierCred[Number(d.source_tier || 3)] || 65;\n\nconst indepCount = Math.max(1, Number(fv.independent_source_count || 1));\nconst synPenalty = fv.syndication_detected ? 15 : 0;\nconst corroboration = clamp(Math.min(100, indepCount * 28) - synPenalty);\n\nconst overallScore = Number((\n  relevance * Number(w.relevance ?? 0.25) +\n  novelty * Number(w.novelty ?? 0.20) +\n  impact * Number(w.impact ?? 0.20) +\n  urgency * Number(w.urgency ?? 0.15) +\n  sourceCred * Number(w.source_credibility ?? 0.10) +\n  corroboration * Number(w.corroboration ?? 0.10)\n).toFixed(2));\n\nlet verStatus = ['verified','partially_verified','unverified','disputed'].includes(fv.overall_verification_status) ? fv.overall_verification_status : 'partially_verified';\nif (rt.should_downgrade_verification && verStatus === 'verified') verStatus = 'partially_verified';\n\nconst baseConf = verStatus === 'verified' ? 88 : (verStatus === 'partially_verified' ? 68 : (verStatus === 'disputed' ? 35 : 45));\nconst rtAdj = Math.max(-30, Math.min(10, Number(rt.recommended_confidence_adjustment || 0)));\nconst confidence = clamp(baseConf + rtAdj);\n\nconst sourceLinks = [\n  { title: d.title, url: d.canonical_url, tier: d.source_tier || 3 },\n  ...((d.discovered_sources || []).slice(0, 6).map(s => ({ title: s.source_title, url: s.source_url, tier: s.source_tier })))\n];\n\nconst alertThreshold = Number(prev.cfg?.alert_thresholds?.high_priority_score ?? 88);\nconst u = (isRepairPass ? resp._usage : resp?.usageMetadata) || {};\nconst inTok = Number(u.promptTokenCount || 0), outTok = Number(u.candidatesTokenCount || 0) + Number(u.thoughtsTokenCount || 0);\nconst pt = prev.cfg?.llm_pricing || {};\nconst rates = pt[prev._model_name] || (prev._model_name.includes('pro') ? { input: 1.25, output: 10.0 } : { input: 0.15, output: 0.60 });\nconst estCost = Number((((inTok * Number(rates.input || 0)) + (outTok * Number(rates.output || 0))) / 1000000).toFixed(6));\n\nconst headline = String(syn.headline).slice(0, 300);\nconst execSummary = String(syn.executive_summary || '');\n// H-05: Strict HTML escaping and scheme-checked href for High-Priority alert email\nconst hpAlertHtml = `<h2>High-Priority Intelligence Alert</h2><p><strong>${esc(headline)}</strong></p><p><strong>Score:</strong> ${esc(overallScore)}/100 | <strong>Status:</strong> ${esc(verStatus)} | <strong>Confidence:</strong> ${esc(confidence)}%</p><p>${esc(execSummary)}</p><p><a href=\"${safeHref(d.canonical_url)}\">Primary Source</a></p>`;\n\nreturn [{ json: {\n  synthesis_ok: true,\n  needs_repair: false,\n  repaired: isRepairPass,\n  job_id: d.job_id,\n  article_id: d.article_id,\n  event_id: d.event_id || null,\n  headline,\n  executive_summary: execSummary,\n  what_happened: String(syn.what_happened || ''),\n  what_is_genuinely_new: String(syn.what_is_genuinely_new || ''),\n  why_it_matters: String(syn.why_it_matters || ''),\n  who_is_affected: syn.who_is_affected || [],\n  technical_implications: String(syn.technical_implications || ''),\n  business_implications: String(syn.business_implications || ''),\n  watchlist_items_json: Array.isArray(syn.watchlist_items) ? syn.watchlist_items : [],\n  technical_analysis_json: d.technical_analysis || {},\n  business_strategy_json: d.business_strategy || {},\n  red_team_review_json: rt,\n  red_team_meta: rtMeta,\n  historical_comparison_json: { delta: d.research_analysis?.historical_delta || 'No prior record', prior_count: (d.historical_memory?.similar_developments || []).length },\n  verification_status: verStatus,\n  relevance_score: relevance, novelty_score: novelty, impact_score: impact, urgency_score: urgency,\n  source_credibility_score: sourceCred, corroboration_score: corroboration,\n  overall_score: overallScore, confidence_score: confidence,\n  action_items_json: syn.action_items || [],\n  risks_json: syn.risks_and_threats || [],\n  source_links_json: sourceLinks,\n  speculation_notes: String(syn.speculation_and_uncertainty || ''),\n  predictions: Array.isArray(syn.predictions) ? syn.predictions.slice(0, 2) : [],\n  graph_edges: Array.isArray(syn.graph_edges) ? syn.graph_edges.slice(0, 8) : [],\n  canonical_url: d.canonical_url,\n  hp_alert_html: hpAlertHtml,\n  trigger_high_priority_alert: overallScore >= alertThreshold && verStatus !== 'disputed',\n  alert_email: prev.cfg?.alert_email || $env.SMTP_TO_EMAIL || 'owner@example.com',\n  model_name: prev._model_name,\n  in_tok: inTok, out_tok: outTok, est_cost: estCost,\n  duration_ms: Math.max(1, Date.now() - prev._synth_started_ms)\n} }];"
+      }
+    },
+    {
+      "id": "1f5d1058-86cb-5ffb-9de5-3bc3b769f4b8",
+      "name": "Synthesis Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1860,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "46142bfa-9b93-5cd6-89a1-4c87bdacb85e",
+              "leftValue": "={{ $json.synthesis_ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f9520ae5-265a-508e-adcc-53b19abf3a78",
+      "name": "Persist Research Result, Predictions & Graph",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2140,
+        280
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins_res AS (\n  INSERT INTO research_results (\n    job_id, article_id, event_id, headline, executive_summary, what_happened,\n    what_is_genuinely_new, why_it_matters, who_is_affected,\n    technical_implications, business_implications, watchlist_items_json,\n    technical_analysis_json, business_strategy_json, red_team_review_json, historical_comparison_json,\n    verification_status, relevance_score, novelty_score, impact_score, urgency_score,\n    source_credibility_score, corroboration_score, overall_score, confidence_score,\n    action_items_json, risks_json, source_links_json, speculation_notes\n  ) VALUES (\n    $1::uuid, NULLIF($2,'')::uuid, NULLIF($3,'')::uuid, $4, $5, $6,\n    $7, $8, $9::jsonb,\n    NULLIF($35,''), NULLIF($36,''), $37::jsonb,\n    $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb,\n    $14, $15::numeric, $16::numeric, $17::numeric, $18::numeric,\n    $19::numeric, $20::numeric, $21::numeric, $22::numeric,\n    $23::jsonb, $24::jsonb, $25::jsonb, $26\n  )\n  ON CONFLICT (job_id) DO UPDATE\n  SET overall_score = EXCLUDED.overall_score,\n      technical_implications = EXCLUDED.technical_implications,\n      business_implications = EXCLUDED.business_implications,\n      watchlist_items_json = EXCLUDED.watchlist_items_json,\n      updated_at = NOW()\n  RETURNING result_id\n),\nupd_ev AS (\n  UPDATE intelligence_events\n  SET importance_score = GREATEST(importance_score, $21::numeric),\n      confidence_score = $22::numeric,\n      status = CASE WHEN $14 = 'verified' THEN 'verified' WHEN $14 = 'disputed' THEN 'disputed' ELSE 'active' END,\n      updated_at = NOW()\n  WHERE event_id = NULLIF($3,'')::uuid\n),\nins_pred AS (\n  INSERT INTO historical_predictions (result_id, event_id, hypothesis, confidence, target_evaluation_date)\n  SELECT (SELECT result_id FROM ins_res), NULLIF($3,'')::uuid, p->>'hypothesis',\n         LEAST(100, GREATEST(0, COALESCE((p->>'confidence')::numeric, 50))),\n         CURRENT_DATE + GREATEST(7, LEAST(180, COALESCE((p->>'evaluation_days')::int, 30)))\n  FROM jsonb_array_elements($27::jsonb) AS p\n  WHERE NULLIF(p->>'hypothesis', '') IS NOT NULL\n),\nins_graph AS (\n  INSERT INTO research_graph_edges (source_node_type, source_node_key, relation_type, target_node_type, target_node_key, provenance_url, confidence)\n  SELECT CASE WHEN (g->>'source_type') IN ('company','person','product','technology','event','paper','github_repo','opportunity') THEN g->>'source_type' ELSE 'technology' END,\n         COALESCE(g->>'source_key', 'unknown'),\n         COALESCE(g->>'relation', 'related_to'),\n         CASE WHEN (g->>'target_type') IN ('company','person','product','technology','event','paper','github_repo','opportunity') THEN g->>'target_type' ELSE 'event' END,\n         COALESCE(g->>'target_key', 'unknown'),\n         $29, $22::numeric\n  FROM jsonb_array_elements($28::jsonb) AS g\n  WHERE NULLIF(g->>'source_key', '') IS NOT NULL AND NULLIF(g->>'target_key', '') IS NOT NULL\n  ON CONFLICT DO NOTHING\n),\nlog_red_team AS (\n  INSERT INTO agent_runs (job_id, article_id, agent_name, workflow_name, model_name, status, input_tokens, output_tokens, estimated_cost_usd, duration_ms, error_message, output_json)\n  VALUES ($1::uuid, NULLIF($2,'')::uuid, 'red_team_reviewer', '14 - Executive Synthesis Engine', $30, $38, $39::int, $40::int, $41::numeric, $42::int, NULLIF($43,''), $12::jsonb)\n),\nlog_synth AS (\n  INSERT INTO agent_runs (job_id, article_id, agent_name, workflow_name, model_name, status, input_tokens, output_tokens, estimated_cost_usd, duration_ms, repair_attempts)\n  VALUES ($1::uuid, NULLIF($2,'')::uuid, 'executive_synthesis', '14 - Executive Synthesis Engine', $30, CASE WHEN $44::boolean THEN 'repaired_json' ELSE 'success' END, $31::int, $32::int, $33::numeric, $34::int, CASE WHEN $44::boolean THEN 1 ELSE 0 END)\n)\nSELECT result_id, TRUE AS synthesis_ok FROM ins_res;",
+        "options": {
+          "queryReplacement": "={{ [$json.job_id, $json.article_id || '', $json.event_id || '', $json.headline, $json.executive_summary, $json.what_happened, $json.what_is_genuinely_new, $json.why_it_matters, JSON.stringify($json.who_is_affected), JSON.stringify($json.technical_analysis_json), JSON.stringify($json.business_strategy_json), JSON.stringify($json.red_team_review_json), JSON.stringify($json.historical_comparison_json), $json.verification_status, $json.relevance_score, $json.novelty_score, $json.impact_score, $json.urgency_score, $json.source_credibility_score, $json.corroboration_score, $json.overall_score, $json.confidence_score, JSON.stringify($json.action_items_json), JSON.stringify($json.risks_json), JSON.stringify($json.source_links_json), $json.speculation_notes, JSON.stringify($json.predictions), JSON.stringify($json.graph_edges), $json.canonical_url, $json.model_name, $json.in_tok, $json.out_tok, $json.est_cost, $json.duration_ms, $json.technical_implications, $json.business_implications, JSON.stringify($json.watchlist_items_json), $json.red_team_meta.status, $json.red_team_meta.in_tok, $json.red_team_meta.out_tok, $json.red_team_meta.est_cost, $json.red_team_meta.duration_ms, $json.red_team_meta.error_msg || '', Boolean($json.repaired)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "661af68d-5957-549d-9914-1d75de0a055e",
+      "name": "High-Priority Alert Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        280
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6f2b1ad8-8f9d-5987-a706-815543228bff",
+              "leftValue": "={{ $('Deterministic Intelligence Scoring & Packaging').first().json.trigger_high_priority_alert }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9fe74c77-fabe-5e3a-bceb-734b2ee6574c",
+      "name": "Queue High-Priority Alert in Outbox",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2680,
+        180
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO report_outbox (idempotency_key, report_type, recipient, subject, content, status)\nVALUES ('hp-' || $1, 'high_priority_alert', $2, '[HIGH PRIORITY ' || $3 || '/100] ' || $4, $5, 'pending')\nON CONFLICT (idempotency_key) DO NOTHING\nRETURNING report_id;",
+        "options": {
+          "queryReplacement": "={{ [$('Deterministic Intelligence Scoring & Packaging').first().json.job_id, $('Deterministic Intelligence Scoring & Packaging').first().json.alert_email, $('Deterministic Intelligence Scoring & Packaging').first().json.overall_score, $('Deterministic Intelligence Scoring & Packaging').first().json.headline, $('Deterministic Intelligence Scoring & Packaging').first().json.hp_alert_html] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "9409ee13-f5a9-5fe1-ba34-3920dedbd192",
+      "name": "Return Synthesis Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2960,
+        280
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return [{ json: { synthesis_ok: true, result_id: $('Persist Research Result, Predictions & Graph').first()?.json?.result_id || null } }];"
+      }
+    },
+    {
+      "id": "ff488beb-84e3-536a-86aa-631697e5f9bb",
+      "name": "Return Synthesis Failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2140,
+        500
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return [{ json: { synthesis_ok: false, error: $json.error || 'Synthesis failed' } }];"
+      }
+    },
+    {
+      "id": "5358a8a0-daf8-5586-a286-bf5afa31e297",
+      "name": "Can Repair Synthesis JSON?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1860,
+        560
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b9ce981c-b8c1-5fb8-b9af-929672b09243",
+              "leftValue": "={{ Boolean($json.needs_repair) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "360bf43a-a95d-5dc2-8380-6bcfed740afa",
+      "name": "Prepare Synthesis JSON Repair",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2100,
+        680
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nreturn [{ json: { _model_name: item.model_name || 'gemini-2.5-flash', _repair_body: { systemInstruction: { parts: [{ text: 'You are a strict JSON repair tool. Fix the malformed JSON to be valid JSON matching the executive synthesis schema. Output ONLY valid JSON.' }] }, contents: [{ role: 'user', parts: [{ text: item.error + '\\nMalformed JSON:\\n' + (item.raw_text || '') }] }], generationConfig: { temperature: 0.0, maxOutputTokens: 4096, responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 0 } } } } }];"
+      }
+    },
+    {
+      "id": "85de73c7-a9c7-58cb-be8e-ac1659bc3bce",
+      "name": "Call Gemini Synthesis Repair",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2340,
+        680
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json._model_name }}:generateContent",
+        "options": {
+          "timeout": 45000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json._repair_body) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CRED_GEMINI_API",
+          "name": "Gemini API Header Auth"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "e74dfc88-a8aa-58a0-8446-30c7e27a6e0a",
+      "name": "Unwrap Repaired Synthesis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2580,
+        680
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const r = $input.first()?.json || {};\nconst raw = (r?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim().replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/, '').trim();\nreturn [{ json: { _is_repair_pass: true, _repaired_raw: raw, _usage: r.usageMetadata || {} } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Sub-workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Scoring Weights & Alert Thresholds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Scoring Weights & Alert Thresholds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Scoring Weights & Alert Thresholds": {
+      "main": [
+        [
+          {
+            "node": "Prepare Agent 8 Red-Team Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Agent 8 Red-Team Prompt": {
+      "main": [
+        [
+          {
+            "node": "Call Gemini Agent 8 (Red-Team)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Gemini Agent 8 (Red-Team)": {
+      "main": [
+        [
+          {
+            "node": "Prepare Agent 9 Executive Synthesis Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Agent 9 Executive Synthesis Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Agent 9 Executive Synthesis Prompt": {
+      "main": [
+        [
+          {
+            "node": "Call Gemini Agent 9 (Synthesis)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Gemini Agent 9 (Synthesis)": {
+      "main": [
+        [
+          {
+            "node": "Deterministic Intelligence Scoring & Packaging",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Synthesis Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deterministic Intelligence Scoring & Packaging": {
+      "main": [
+        [
+          {
+            "node": "Synthesis Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Synthesis Valid?": {
+      "main": [
+        [
+          {
+            "node": "Persist Research Result, Predictions & Graph",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Can Repair Synthesis JSON?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Research Result, Predictions & Graph": {
+      "main": [
+        [
+          {
+            "node": "High-Priority Alert Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Synthesis Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "High-Priority Alert Needed?": {
+      "main": [
+        [
+          {
+            "node": "Queue High-Priority Alert in Outbox",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Synthesis Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue High-Priority Alert in Outbox": {
+      "main": [
+        [
+          {
+            "node": "Return Synthesis Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Synthesis Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Can Repair Synthesis JSON?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Synthesis JSON Repair",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Synthesis Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Synthesis JSON Repair": {
+      "main": [
+        [
+          {
+            "node": "Call Gemini Synthesis Repair",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Gemini Synthesis Repair": {
+      "main": [
+        [
+          {
+            "node": "Unwrap Repaired Synthesis",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Synthesis Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unwrap Repaired Synthesis": {
+      "main": [
+        [
+          {
+            "node": "Deterministic Intelligence Scoring & Packaging",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 300
+  },
+  "versionId": "b08f3496-f767-587a-9e64-29aab9890c4c",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Synthesis"
+    }
+  ]
+}

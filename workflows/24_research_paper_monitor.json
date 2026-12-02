@@ -1,0 +1,491 @@
+{
+  "name": "24 - Research Paper Monitor (arXiv)",
+  "nodes": [
+    {
+      "id": "975224ad-b23d-5037-84da-9a88709f803c",
+      "name": "Every 12 Hours arXiv Monitor",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        260
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 12
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ccefef94-ed28-53c6-8f45-746b6d3f21d5",
+      "name": "Manual arXiv Fetch",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        440
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "346fc7c2-bf11-5cb7-aea2-d686f553da37",
+      "name": "Load arXiv Source Config",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        260,
+        350
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT source_id, source_name, endpoint, source_tier, configuration_json\nFROM sources WHERE source_type = 'arxiv' AND enabled = TRUE LIMIT 1;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "1fa6a077-2fb8-51fd-a99c-013ce8bf5479",
+      "name": "Build arXiv Query URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        350
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const src = $input.first()?.json || {};\nconst cats = Array.isArray(src.configuration_json?.categories) ? src.configuration_json.categories : ['cs.AI','cs.CL','cs.LG','cs.MA'];\nconst maxRes = Number(src.configuration_json?.max_results || 25);\nconst query = cats.map(c => 'cat:' + c).join(' OR ');\nreturn [{ json: { ...src, search_query: query, max_results: maxRes, _started_ms: Date.now() } }];"
+      }
+    },
+    {
+      "id": "03d3b9f1-4153-562f-8983-701ba485da43",
+      "name": "Fetch arXiv Atom Feed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        350
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.endpoint || 'https://export.arxiv.org/api/query' }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "search_query",
+              "value": "={{ $json.search_query }}"
+            },
+            {
+              "name": "sortBy",
+              "value": "submittedDate"
+            },
+            {
+              "name": "sortOrder",
+              "value": "descending"
+            },
+            {
+              "name": "max_results",
+              "value": "={{ String($json.max_results || 25) }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/atom+xml"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "1e834be9-5a56-5e9d-8403-1dac8085d0cf",
+      "name": "Parse arXiv Atom XML Entries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1060,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const src = $('Build arXiv Query URL').first().json;\nconst raw = $input.first()?.json;\nconst xml = typeof raw === 'string' ? raw : (typeof raw?.data === 'string' ? raw.data : JSON.stringify(raw || ''));\nconst entries = xml.match(/<entry>[\\s\\S]*?<\\/entry>/g) || [];\nconst getTag = (block, tag) => {\n  const m = block.match(new RegExp(`<${tag}[^>]*>([\\\\s\\\\S]*?)<\\\\/${tag}>`, 'i'));\n  return m ? m[1].replace(/\\s+/g, ' ').trim() : '';\n};\nconst papers = [];\nfor (const e of entries) {\n  const idUrl = getTag(e, 'id');\n  const title = getTag(e, 'title');\n  const summary = getTag(e, 'summary');\n  const published = getTag(e, 'published');\n  const authors = [...e.matchAll(/<name>([^<]+)<\\/name>/gi)].map(m => m[1].trim()).slice(0, 6).join(', ');\n  const cats = [...e.matchAll(/<category[^>]*term=\"([^\"]+)\"/gi)].map(m => m[1]);\n  if (!idUrl || !title) continue;\n  papers.push({\n    json: {\n      source_id: src.source_id,\n      source_name: src.source_name || 'arXiv AI & Agents Feed',\n      source_tier: 1,\n      title: '[arXiv] ' + title,\n      original_url: idUrl,\n      description: summary.slice(0, 1500),\n      content: `arXiv Categories: ${cats.join(', ')}\\nAuthors: ${authors}\\nAbstract:\\n${summary}`,\n      author: authors,\n      published_at: published,\n      topic: cats.includes('cs.CR') ? 'Cybersecurity' : (cats.includes('cs.MA') ? 'AI agents' : 'Artificial intelligence'),\n      subtopic: cats[0] || 'cs.AI',\n      raw_meta: { arxiv_categories: cats, paper_type: 'preprint' }\n    }\n  });\n}\nif (papers.length === 0) return [{ json: { _empty: true } }];\nreturn papers.map(p => ({ json: { _empty: false, ...p.json } }));"
+      }
+    },
+    {
+      "id": "eaa6547a-aec1-5887-a9b6-5c5f931630fb",
+      "name": "Has Parsed Papers?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "58b5b18e-e93f-5df3-8c8b-b9870f1b8f26",
+              "leftValue": "={{ !$json._empty }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "181d0277-18be-51f4-a96b-eaa031ff6609",
+      "name": "Send Papers to 02 Normalizer",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1580,
+        240
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_02",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "47f0b733-f935-578e-af7c-11be2ab18aba",
+      "name": "Log arXiv Fetch Success",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1840,
+        240
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH log_ins AS (\n  INSERT INTO source_fetch_logs (source_id, status, completed_at, records_fetched)\n  VALUES ($1::uuid, 'success', NOW(), $2::int)\n  RETURNING fetch_log_id\n)\nUPDATE sources\nSET last_successful_fetch = NOW(), last_error = NULL, consecutive_failures = 0, updated_at = NOW()\nWHERE source_id = $1::uuid\nRETURNING source_id;",
+        "options": {
+          "queryReplacement": "={{ [$('Build arXiv Query URL').first().json.source_id, $('Parse arXiv Atom XML Entries').all().length] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "2d6ae931-c1f3-53e4-868d-1c5ae01f87ce",
+      "name": "Log arXiv Fetch Failure",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1060,
+        520
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH log_ins AS (\n  INSERT INTO source_fetch_logs (source_id, status, completed_at, error_message)\n  VALUES ($1::uuid, 'failed', NOW(), $2)\n  RETURNING fetch_log_id\n)\nUPDATE sources\nSET last_error = $2, consecutive_failures = consecutive_failures + 1, updated_at = NOW()\nWHERE source_id = $1::uuid\nRETURNING source_id;",
+        "options": {
+          "queryReplacement": "={{ [$('Build arXiv Query URL').first().json.source_id, String($json.message || 'arXiv fetch failed').slice(0, 800)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "a7a7167a-ac76-5cd9-a93c-7e2dbac018bf",
+      "name": "arXiv Monitor Complete",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2100,
+        360
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "fc1e767c-1b06-5c37-9e37-59c9a892d9be",
+      "name": "arXiv Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        400,
+        350
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d201accc-b9a3-53c9-982a-ad4213284c89",
+              "leftValue": "={{ Boolean($json.source_id) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Every 12 Hours arXiv Monitor": {
+      "main": [
+        [
+          {
+            "node": "Load arXiv Source Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual arXiv Fetch": {
+      "main": [
+        [
+          {
+            "node": "Load arXiv Source Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load arXiv Source Config": {
+      "main": [
+        [
+          {
+            "node": "arXiv Enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build arXiv Query URL": {
+      "main": [
+        [
+          {
+            "node": "Fetch arXiv Atom Feed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch arXiv Atom Feed": {
+      "main": [
+        [
+          {
+            "node": "Parse arXiv Atom XML Entries",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log arXiv Fetch Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse arXiv Atom XML Entries": {
+      "main": [
+        [
+          {
+            "node": "Has Parsed Papers?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Parsed Papers?": {
+      "main": [
+        [
+          {
+            "node": "Send Papers to 02 Normalizer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "arXiv Monitor Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Papers to 02 Normalizer": {
+      "main": [
+        [
+          {
+            "node": "Log arXiv Fetch Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log arXiv Fetch Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log arXiv Fetch Success": {
+      "main": [
+        [
+          {
+            "node": "arXiv Monitor Complete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "arXiv Monitor Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log arXiv Fetch Failure": {
+      "main": [
+        [
+          {
+            "node": "arXiv Monitor Complete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "arXiv Monitor Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "arXiv Enabled?": {
+      "main": [
+        [
+          {
+            "node": "Build arXiv Query URL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "arXiv Monitor Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 600
+  },
+  "versionId": "5093b999-85b1-57ef-96a3-8e588cd9dfbb",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Advanced-Intel"
+    }
+  ]
+}

@@ -1,0 +1,137 @@
+{
+  "name": "13 - Historical Memory Engine",
+  "nodes": [
+    {
+      "id": "574c257a-b9dc-55cb-98ae-93e80c5202fa",
+      "name": "Sub-workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        280
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "e6d96018-488f-5407-b93a-8579cf06ad1f",
+      "name": "Manual Test Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        460
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "78a39554-9222-58ec-857f-22c9a7b5b119",
+      "name": "Retrieve Hybrid Historical Memory",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        280,
+        360
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH target AS (\n  SELECT id, title, topic, semantic_embedding, plainto_tsquery('english', coalesce(title, '')) AS q\n  FROM articles\n  WHERE id = NULLIF($1, '')::uuid\n),\nsimilar_results AS (\n  SELECT rr.headline, rr.executive_summary, rr.verification_status, rr.overall_score,\n         rr.source_links_json, rr.created_at,\n         CASE WHEN t.semantic_embedding IS NOT NULL AND a.semantic_embedding IS NOT NULL\n              THEN ROUND((1 - (a.semantic_embedding <=> t.semantic_embedding))::numeric, 4)\n              ELSE ROUND(ts_rank(a.search_tsv, t.q)::numeric, 4) END AS match_score\n  FROM research_results rr\n  JOIN articles a ON a.id = rr.article_id\n  CROSS JOIN target t\n  WHERE a.id <> t.id\n    AND (\n      (t.semantic_embedding IS NOT NULL AND a.semantic_embedding IS NOT NULL AND (1 - (a.semantic_embedding <=> t.semantic_embedding)) >= 0.72)\n      OR (a.search_tsv @@ t.q)\n      OR (a.topic = t.topic AND rr.created_at >= NOW() - INTERVAL '30 days')\n    )\n  ORDER BY match_score DESC, rr.created_at DESC\n  LIMIT 6\n),\nrelated_predictions AS (\n  SELECT hp.prediction_id, hp.hypothesis, hp.confidence, hp.target_evaluation_date, hp.status, hp.created_at,\n         po.outcome_status, po.observed_evidence\n  FROM historical_predictions hp\n  LEFT JOIN prediction_outcomes po ON po.prediction_id = hp.prediction_id\n  WHERE hp.created_at >= NOW() - INTERVAL '180 days'\n  ORDER BY hp.created_at DESC\n  LIMIT 5\n),\nrejected_claims AS (\n  SELECT rc.claim_text, rc.verification_status, rc.contradictory_evidence, rc.notes AS citation, rc.created_at\n  FROM research_claims rc\n  WHERE rc.verification_status IN ('contradicted', 'unsupported')\n    AND rc.created_at >= NOW() - INTERVAL '90 days'\n  ORDER BY rc.created_at DESC\n  LIMIT 5\n),\nrelated_trends AS (\n  SELECT dimension_value, window_days, article_count, growth_rate_pct, trend_direction, trend_score, snapshot_date\n  FROM trend_snapshots\n  WHERE dimension_value = COALESCE(NULLIF($2, ''), (SELECT topic FROM target))\n    AND snapshot_date >= CURRENT_DATE - INTERVAL '14 days'\n  ORDER BY snapshot_date DESC, window_days ASC\n  LIMIT 5\n),\nrelated_opps AS (\n  SELECT title, problem, status, composite_score, created_at\n  FROM opportunities\n  WHERE created_at >= NOW() - INTERVAL '60 days'\n  ORDER BY composite_score DESC\n  LIMIT 4\n)\nSELECT\n  COALESCE((SELECT jsonb_agg(sr) FROM similar_results sr), '[]'::jsonb) AS similar_developments,\n  COALESCE((SELECT jsonb_agg(rp) FROM related_predictions rp), '[]'::jsonb) AS previous_predictions,\n  COALESCE((SELECT jsonb_agg(rc) FROM rejected_claims rc), '[]'::jsonb) AS previously_rejected_claims,\n  COALESCE((SELECT jsonb_agg(rt) FROM related_trends rt), '[]'::jsonb) AS related_trends,\n  COALESCE((SELECT jsonb_agg(ro) FROM related_opps ro), '[]'::jsonb) AS previous_opportunities;",
+        "options": {
+          "queryReplacement": "={{ [$json.article_id || '', $json.topic || ''] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "82b5e1cb-b329-5a1f-b1a6-de472d0667cd",
+      "name": "Format Cited Historical Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const row = $input.first()?.json || {};\nreturn [{ json: {\n  historical_memory: {\n    retrieved_at: new Date().toISOString(),\n    citation_rule: 'Every historical item retains original date and source links; never treat unverified prior claims as proven fact.',\n    similar_developments: row.similar_developments || [],\n    previous_predictions: row.previous_predictions || [],\n    previously_rejected_claims: row.previously_rejected_claims || [],\n    related_trends: row.related_trends || [],\n    previous_opportunities: row.previous_opportunities || []\n  }\n} }];"
+      }
+    }
+  ],
+  "connections": {
+    "Sub-workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Retrieve Hybrid Historical Memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test Trigger": {
+      "main": [
+        [
+          {
+            "node": "Retrieve Hybrid Historical Memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retrieve Hybrid Historical Memory": {
+      "main": [
+        [
+          {
+            "node": "Format Cited Historical Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Cited Historical Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 300
+  },
+  "versionId": "2bb214e3-a697-51b7-be89-adb0c2be2e5c",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Memory"
+    }
+  ]
+}

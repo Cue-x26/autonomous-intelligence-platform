@@ -1,0 +1,261 @@
+{
+  "name": "15 - Daily Intelligence Digest (08:00 IST)",
+  "nodes": [
+    {
+      "id": "f1c899fc-a107-5851-a31d-d65aa61fb1da",
+      "name": "Daily 08:00 IST Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        220
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "65891caa-4e81-5f48-b243-5520344a8040",
+      "name": "Manual Daily Digest Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "7dec1915-d530-5df3-8016-3399681ac2ce",
+      "name": "Admin Digest Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        580
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "a710629f-347a-5633-93c2-b6c2d4a14487",
+      "name": "Query 24h Intelligence & Yesterday Delta",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        280,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  to_char(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS report_date_ist,\n  COALESCE((SELECT config_value->>'primary' FROM configuration WHERE config_key = 'email_recipients'), '') AS recipient,\n  COALESCE((SELECT jsonb_agg(r ORDER BY r.overall_score DESC) FROM (\n    SELECT rr.result_id, rr.headline, rr.executive_summary, rr.what_happened, rr.what_is_genuinely_new,\n           rr.why_it_matters, rr.who_is_affected, rr.technical_implications, rr.business_implications, rr.watchlist_items_json, rr.technical_analysis_json, rr.business_strategy_json,\n           rr.verification_status, rr.impact_score, rr.confidence_score, rr.overall_score,\n           rr.action_items_json, rr.risks_json, rr.source_links_json, rr.speculation_notes, rr.historical_comparison_json\n    FROM research_results rr\n    WHERE rr.created_at >= NOW() - INTERVAL '24 hours'\n    ORDER BY rr.overall_score DESC LIMIT 10\n  ) r), '[]'::jsonb) AS top_developments,\n  COALESCE((SELECT jsonb_agg(t ORDER BY t.trend_score DESC) FROM (\n    SELECT dimension_value, window_days, article_count, independent_source_count, growth_rate_pct, trend_direction, trend_score, interpretation\n    FROM trend_snapshots\n    WHERE snapshot_date >= CURRENT_DATE - INTERVAL '1 day' AND window_days IN (1, 7)\n    ORDER BY trend_score DESC LIMIT 6\n  ) t), '[]'::jsonb) AS trends,\n  COALESCE((SELECT jsonb_agg(o ORDER BY o.composite_score DESC) FROM (\n    SELECT title, opportunity_type, problem, target_audience, proposed_solution, smallest_viable_product,\n           cheapest_validation_experiment, composite_score, recommended_next_action\n    FROM opportunities\n    WHERE created_at >= NOW() - INTERVAL '48 hours'\n    ORDER BY composite_score DESC LIMIT 5\n  ) o), '[]'::jsonb) AS opportunities,\n  COALESCE((SELECT jsonb_agg(y) FROM (\n    SELECT headline, overall_score, verification_status FROM research_results\n    WHERE created_at >= NOW() - INTERVAL '48 hours' AND created_at < NOW() - INTERVAL '24 hours'\n    ORDER BY overall_score DESC LIMIT 5\n  ) y), '[]'::jsonb) AS yesterday_developments,\n  (SELECT COUNT(*) FROM articles WHERE discovered_at >= NOW() - INTERVAL '24 hours') AS collected_24h;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "07e00a99-13fc-537e-9999-3562fc405674",
+      "name": "Render 10-Section Safe Mobile HTML Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const d = $input.first().json;\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');\nconst safeHref = u => /^https?:\\/\\//i.test(String(u || '')) ? esc(u) : '#';\n\nconst devs = Array.isArray(d.top_developments) ? d.top_developments : [];\nconst trends = Array.isArray(d.trends) ? d.trends : [];\nconst opps = Array.isArray(d.opportunities) ? d.opportunities : [];\nconst yest = Array.isArray(d.yesterday_developments) ? d.yesterday_developments : [];\nconst recipient = (d.recipient && !d.recipient.includes('CHANGE_ME')) ? d.recipient : ($env.SMTP_TO_EMAIL || 'owner@example.com');\n\n// Aggregate company movements, technical opps, risks, actions, watchlist\nconst movements = [], techOpps = [], risks = [], actions = [], watchlist = [];\nfor (const dev of devs) {\n  const cm = dev.business_strategy_json?.company_movements || [];\n  if (Array.isArray(cm)) movements.push(...cm);\n  const ints = dev.technical_analysis_json?.integration_opportunities || [];\n  if (Array.isArray(ints)) ints.slice(0,2).forEach(x => techOpps.push({ dev: dev.headline, detail: x }));\n  if (Array.isArray(dev.risks_json)) dev.risks_json.slice(0,2).forEach(r => risks.push(r));\n  if (Array.isArray(dev.action_items_json)) dev.action_items_json.slice(0,2).forEach(a => actions.push(a));\n  if (Array.isArray(dev.watchlist_items_json)) dev.watchlist_items_json.slice(0,2).forEach(w => watchlist.push(String(w)));\n  if (dev.verification_status !== 'verified') watchlist.push(`${dev.headline} (${dev.verification_status})`);\n}\n\nconst sec1 = devs.length > 0\n  ? `<p>Analyzed <strong>${Number(d.collected_24h || 0)}</strong> incoming records and synthesized <strong>${devs.length}</strong> high-priority verified developments. Top item: <strong>${esc(devs[0].headline)}</strong> (Score: ${esc(devs[0].overall_score)}/100, ${esc(devs[0].verification_status)}).</p>`\n  : `<p>Quiet 24h cycle (${Number(d.collected_24h || 0)} records scanned; no developments exceeded research priority threshold).</p>`;\n\nconst sec2 = devs.map((x, i) => {\n  const links = (Array.isArray(x.source_links_json) ? x.source_links_json : [])\n    .slice(0, 4).map(l => `<a href=\"${safeHref(l.url)}\" style=\"color:#1d4ed8;\">${esc(l.title || l.url)} (T${esc(l.tier || 3)})</a>`).join(' &middot; ');\n  return `<div style=\"border:1px solid #e2e8f0;border-radius:8px;padding:14px;margin-bottom:12px;background:#ffffff;\">\n    <div style=\"font-size:15px;font-weight:700;color:#0f172a;\">${i+1}. ${esc(x.headline)}</div>\n    <div style=\"font-size:12px;color:#475569;margin:4px 0 8px;\">Impact: <strong>${esc(x.impact_score)}</strong> | Confidence: <strong>${esc(x.confidence_score)}%</strong> | Status: <span style=\"background:#e0f2fe;padding:2px 6px;border-radius:4px;\">${esc(x.verification_status)}</span></div>\n    <p style=\"margin:6px 0;\"><strong>What happened:</strong> ${esc(x.what_happened)}</p>\n    <p style=\"margin:6px 0;\"><strong>Why it matters:</strong> ${esc(x.why_it_matters)}</p>\n    <p style=\"margin:6px 0;\"><strong>Who is affected:</strong> ${esc((x.who_is_affected || []).join(', '))}</p>\n    <p style=\"margin:6px 0;\"><strong>Technical implications:</strong> ${esc(x.technical_implications || x.technical_analysis_json?.architecture_summary || 'See source')}</p>\n    <p style=\"margin:6px 0;\"><strong>Business implications:</strong> ${esc(x.business_implications || x.business_strategy_json?.business_implications || 'See source')}</p>\n    ${x.speculation_notes ? `<p style=\"margin:6px 0;font-size:12px;color:#92400e;background:#fef3c7;padding:6px;border-radius:4px;\"><strong>Uncertainty / Speculation:</strong> ${esc(x.speculation_notes)}</p>` : ''}\n    <div style=\"font-size:12px;margin-top:8px;\"><strong>Sources:</strong> ${links || 'None'}</div>\n  </div>`;\n}).join('');\n\nconst sec3 = movements.length ? `<ul>${movements.slice(0,8).map(m => `<li><strong>${esc(m.company)}</strong> [${esc(m.movement_type)}]: ${esc(m.summary)} ${m.source_url ? `(<a href=\"${safeHref(m.source_url)}\">source</a>)` : ''}</li>`).join('')}</ul>` : '<p>No verified company movements recorded in the last 24h.</p>';\nconst sec4 = trends.length ? `<ul>${trends.map(t => `<li><strong>${esc(t.dimension_value)}</strong> (${esc(t.window_days)}d, <em>${esc(t.trend_direction)}</em>): ${esc(t.article_count)} articles, ${esc(t.independent_source_count)} sources, ${esc(t.growth_rate_pct)}% vol-adjusted delta \u2014 ${esc(t.interpretation)}</li>`).join('')}</ul>` : '<p>Run workflow 12 to populate multi-window trend snapshots.</p>';\nconst sec5 = opps.length ? opps.map((o, i) => `<div style=\"border-left:4px solid #059669;padding:8px 12px;margin-bottom:10px;background:#f8fafc;\"><strong>${i+1}. ${esc(o.title)}</strong> (Score: ${esc(o.composite_score)}/100)<br/><em>Problem:</em> ${esc(o.problem)}<br/><em>Audience:</em> ${esc(o.target_audience)}<br/><em>MVP:</em> ${esc(o.smallest_viable_product)}<br/><em>Cheapest Validation:</em> ${esc(o.cheapest_validation_experiment)}<br/><em>Next Action:</em> ${esc(o.recommended_next_action)}</div>`).join('') : '<p>No evidence-backed opportunities qualified in the last 48h.</p>';\nconst sec6 = techOpps.length ? `<ul>${techOpps.slice(0,6).map(t => `<li><strong>${esc(t.dev)}:</strong> ${esc(t.detail)}</li>`).join('')}</ul>` : '<p>No new technical integration hooks flagged today.</p>';\nconst sec7 = risks.length ? `<ul>${[...new Set(risks)].slice(0,6).map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : '<p>No critical threats elevated in this window.</p>';\nconst sec8 = actions.length ? `<ol>${[...new Set(actions)].slice(0,5).map(a => `<li>${esc(a)}</li>`).join('')}</ol>` : '<ol><li>Review newly collected Tier-1 sources and adjust topic weights if needed.</li></ol>';\nconst sec9 = watchlist.length ? `<ul>${watchlist.slice(0,6).map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : '<p>All reported developments reached verified status.</p>';\nconst sec10 = `<p><strong>New today:</strong> ${devs.length} researched developments (vs ${yest.length} in prior 24h window).</p>` +\n  (devs.length ? `<ul>${devs.slice(0,4).map(x => `<li><strong>${esc(x.headline)}:</strong> ${esc(x.historical_comparison_json?.delta || 'New development')}</li>`).join('')}</ul>` : '');\n\nconst html = `<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>\n<body style=\"margin:0;padding:16px;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1e293b;line-height:1.5;\">\n<div style=\"max-width:680px;margin:0 auto;background:#ffffff;border-radius:10px;padding:24px;border:1px solid #cbd5e1;\">\n  <h1 style=\"margin:0 0 4px;font-size:22px;color:#0f172a;\">Daily Autonomous Intelligence Briefing</h1>\n  <div style=\"font-size:13px;color:#64748b;margin-bottom:20px;\">Date: ${esc(d.report_date_ist)} (Asia/Kolkata) &middot; Evidence-Verified Multi-Agent Digest</div>\n  <h2 style=\"font-size:16px;border-bottom:2px solid #0f172a;padding-bottom:4px;\">1. Executive Summary</h2>${sec1}\n  <h2 style=\"font-size:16px;border-bottom:2px solid #0f172a;padding-bottom:4px;\">2. Top 10 Developments</h2>${sec2}\n  <h2 style=\"font-size:16px;border-bottom:2px solid #0f172a;padding-bottom:4px;\">3. Important Company Movements</h2>${sec3}\n  <h2 style=\"font-size:16px;border-bottom:2px solid #0f172a;padding-bottom:4px;\">4. Emerging Trends (Quantitative)</h2>${sec4}\n  <h2 style=\"font-size:16px;border-bottom:2px solid #0f172a;padding-bottom:4px;\">5. Business Opportunities</h2>${sec5}\n  <h2 style=\"font-size:16px;border-bottom:2px solid #0f172a;padding-bottom:4px;\">6. Technical Opportunities</h2>${sec6}\n  <h2 style=\"font-size:16px;border-bottom:2px solid #0f172a;padding-bottom:4px;\">7. Risks &amp; Threats</h2>${sec7}\n  <h2 style=\"font-size:16px;border-bottom:2px solid #0f172a;padding-bottom:4px;\">8. Concrete Action Plan</h2>${sec8}\n  <h2 style=\"font-size:16px;border-bottom:2px solid #0f172a;padding-bottom:4px;\">9. Watchlist</h2>${sec9}\n  <h2 style=\"font-size:16px;border-bottom:2px solid #0f172a;padding-bottom:4px;\">10. What Changed Since Yesterday?</h2>${sec10}\n  <hr style=\"border:none;border-top:1px solid #e2e8f0;margin:20px 0;\"/>\n  <div style=\"font-size:11px;color:#64748b;\">Generated autonomously by AIP (n8n + PostgreSQL/pgvector + Gemini + Brave). Unverified claims and hypotheses are explicitly labeled.</div>\n</div></body></html>`;\n\nreturn [{ json: {\n  idempotency_key: 'daily-' + d.report_date_ist,\n  report_type: 'daily_digest',\n  recipient,\n  subject: `[AIP Daily Briefing] ${d.report_date_ist} \u2014 ${devs[0] ? devs[0].headline.slice(0, 75) : 'Intelligence Update'}`,\n  content: html\n} }];"
+      }
+    },
+    {
+      "id": "75cf37d9-410d-534a-a4d9-c79254df26cc",
+      "name": "Insert Daily Report into Outbox (Idempotent)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        880,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO report_outbox (idempotency_key, report_type, recipient, subject, content, status)\nVALUES ($1, $2, $3, $4, $5, 'pending')\nON CONFLICT (idempotency_key) DO NOTHING\nRETURNING report_id, status;",
+        "options": {
+          "queryReplacement": "={{ [$json.idempotency_key, $json.report_type, $json.recipient, $json.subject, $json.content] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "5b076cc6-9078-54f7-a943-34d1ac5f89b6",
+      "name": "Trigger 18 Email Delivery Engine",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1160,
+        400
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_18",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "3f53adc0-3708-5a53-8608-6885e9d1fd83",
+      "name": "Daily Digest Complete",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1420,
+        400
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Daily 08:00 IST Trigger": {
+      "main": [
+        [
+          {
+            "node": "Query 24h Intelligence & Yesterday Delta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Daily Digest Trigger": {
+      "main": [
+        [
+          {
+            "node": "Query 24h Intelligence & Yesterday Delta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Admin Digest Trigger": {
+      "main": [
+        [
+          {
+            "node": "Query 24h Intelligence & Yesterday Delta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query 24h Intelligence & Yesterday Delta": {
+      "main": [
+        [
+          {
+            "node": "Render 10-Section Safe Mobile HTML Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render 10-Section Safe Mobile HTML Email": {
+      "main": [
+        [
+          {
+            "node": "Insert Daily Report into Outbox (Idempotent)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Daily Report into Outbox (Idempotent)": {
+      "main": [
+        [
+          {
+            "node": "Trigger 18 Email Delivery Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger 18 Email Delivery Engine": {
+      "main": [
+        [
+          {
+            "node": "Daily Digest Complete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Daily Digest Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 600
+  },
+  "versionId": "c5c7be68-966d-58f7-9a81-e1f8d2bc6936",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Trends-Reporting"
+    }
+  ]
+}

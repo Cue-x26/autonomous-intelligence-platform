@@ -1,0 +1,648 @@
+{
+  "name": "03 - Deduplication & Event Clustering Engine",
+  "nodes": [
+    {
+      "id": "7d62b784-36ad-56d2-90fe-a72c64c09eb5",
+      "name": "Sub-workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        280
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "f1c13bbf-a7b7-5438-b731-c528c9e6acf2",
+      "name": "Manual Test Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        460
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "78bb9fb7-b98f-5678-a357-ad59ac81ab12",
+      "name": "Layer 2: Check Content Hash & Syndication",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        260,
+        360
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT a.id AS match_article_id, ea.event_id AS match_event_id,\n       (a.content_hash = $2) AS exact_hash_match,\n       (a.syndication_fingerprint = $3) AS syndication_match,\n       a.source_name AS existing_source\nFROM articles a\nLEFT JOIN event_articles ea ON ea.article_id = a.id\nWHERE a.id <> $1::uuid\n  AND (a.content_hash = $2 OR a.syndication_fingerprint = $3)\nORDER BY a.discovered_at ASC\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$json.id, $json.content_hash, $json.syndication_fingerprint] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "0a127089-6a47-5a23-936e-d6a8bf53ec43",
+      "name": "Evaluate Layer 2 Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const safeAll = (name) => { try { return $(name).all(); } catch { return []; } };\nconst article = safeAll('Sub-workflow Trigger')[0]?.json || safeAll('Manual Test Trigger')[0]?.json || {};\nconst match = $input.first()?.json || {};\nconst hasMatch = Boolean(match.match_article_id);\nconst enableEmbeddings = ($env.ENABLE_VECTOR_EMBEDDINGS || 'true').toLowerCase() !== 'false';\nreturn [{ json: {\n  article,\n  has_exact_or_syndication_match: hasMatch,\n  match_event_id: match.match_event_id || null,\n  is_syndicated: Boolean(match.syndication_match || match.exact_hash_match),\n  enable_embeddings: enableEmbeddings,\n  embedding_model: $env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001',\n  embed_payload: {\n    model: 'models/' + ($env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001'),\n    content: { parts: [{ text: (String(article.title || '') + '\\n' + String(article.description || '')).slice(0, 2500) }] },\n    outputDimensionality: 768\n  }\n} }];"
+      }
+    },
+    {
+      "id": "7325a5a3-8e0c-54dd-bf79-cab8c5609970",
+      "name": "Exact/Syndicated Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        780,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4440be96-f846-595b-accb-a54125124b9f",
+              "leftValue": "={{ $json.has_exact_or_syndication_match }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c88a7449-fb03-5637-bee3-271c8e281b6e",
+      "name": "Link Syndicated Copy to Event",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1040,
+        180
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upd_art AS (\n  UPDATE articles SET status = 'deduplicated', updated_at = NOW() WHERE id = $1::uuid\n),\nupd_src AS (\n  UPDATE article_sources SET is_syndicated_copy = TRUE WHERE article_id = $1::uuid\n),\nlink_ev AS (\n  INSERT INTO event_articles (event_id, article_id, similarity_score, is_primary_article, is_independent_source)\n  SELECT $2::uuid, $1::uuid, 1.0000, FALSE, FALSE\n  WHERE $2 IS NOT NULL AND $2 <> ''\n  ON CONFLICT DO NOTHING\n)\nUPDATE intelligence_events\nSET source_count = source_count + 1, last_seen_at = NOW(), updated_at = NOW()\nWHERE event_id = NULLIF($2, '')::uuid\nRETURNING event_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.article.id, $json.match_event_id || ''] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "f28d135e-50d7-5305-ab89-cdbb1f2e6e9f",
+      "name": "Embeddings Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1040,
+        440
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "960a22c3-f04d-5c2c-97fb-955cf49072ae",
+              "leftValue": "={{ $json.enable_embeddings }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2c2f40f2-d202-5dce-9de6-ffa14e8c5102",
+      "name": "Generate Gemini Embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1300,
+        340
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json.embedding_model }}:embedContent",
+        "options": {
+          "timeout": 25000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.embed_payload) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CRED_GEMINI_API",
+          "name": "Gemini API Header Auth"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "1140e483-5844-56fd-846a-f7bf0e363e34",
+      "name": "Format Vector Literal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const ctx = $('Evaluate Layer 2 Result').first().json;\nconst vals = $input.first()?.json?.embedding?.values;\nif (!Array.isArray(vals) || vals.length !== 768) {\n  return [{ json: { ...ctx, vector_ok: false, vector_literal: null } }];\n}\nreturn [{ json: { ...ctx, vector_ok: true, vector_literal: '[' + vals.map(v => Number(v).toFixed(6)).join(',') + ']' } }];"
+      }
+    },
+    {
+      "id": "08abc96d-4186-5e13-a065-467b58b15a86",
+      "name": "Layer 3 & 4: pgvector Cluster Match",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1820,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH save_vec AS (\n  UPDATE articles SET semantic_embedding = $2::vector WHERE id = $1::uuid\n),\ncfg AS (\n  SELECT COALESCE((config_value->>'event_cluster_cosine')::numeric, 0.80) AS cluster_thresh,\n         COALESCE((config_value->>'semantic_duplicate_cosine')::numeric, 0.92) AS dup_thresh\n  FROM configuration WHERE config_key = 'dedup_thresholds'\n),\nnearest AS (\n  SELECT ie.event_id, (1 - (ie.semantic_embedding <=> $2::vector))::numeric(5,4) AS sim\n  FROM intelligence_events ie\n  WHERE ie.semantic_embedding IS NOT NULL\n    AND ie.last_seen_at >= NOW() - INTERVAL '14 days'\n  ORDER BY ie.semantic_embedding <=> $2::vector ASC\n  LIMIT 1\n)\nSELECT n.event_id, n.sim,\n       (n.sim >= (SELECT cluster_thresh FROM cfg)) AS should_cluster,\n       (n.sim >= (SELECT dup_thresh FROM cfg)) AS is_semantic_dup\nFROM nearest n;",
+        "options": {
+          "queryReplacement": "={{ [$json.article.id, $json.vector_literal] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "5113f3f8-42f1-5130-ba50-7560eda01f9d",
+      "name": "Fallback: Trigram Event Cluster Match",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1560,
+        560
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH cfg AS (\n  SELECT COALESCE((config_value->>'trigram_fallback_similarity')::numeric, 0.45) AS trgm_thresh\n  FROM configuration WHERE config_key = 'dedup_thresholds'\n)\nSELECT ie.event_id, similarity(ie.event_title, $1)::numeric(5,4) AS sim,\n       (similarity(ie.event_title, $1) >= (SELECT trgm_thresh FROM cfg)) AS should_cluster,\n       (similarity(ie.event_title, $1) >= 0.85) AS is_semantic_dup\nFROM intelligence_events ie\nWHERE ie.last_seen_at >= NOW() - INTERVAL '14 days'\n  AND similarity(ie.event_title, $1) >= 0.30\nORDER BY sim DESC\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$json.article.title] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "a96cb232-987e-5c49-8da1-dbbedfbe38df",
+      "name": "Decide Cluster or New Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2080,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const safeAll = (name) => { try { return $(name).all(); } catch { return []; } };\nconst ctx = $('Evaluate Layer 2 Result').first().json;\nconst vecLiteral = (safeAll('Format Vector Literal')[0]?.json?.vector_literal) || null;\nconst m = $input.first()?.json || {};\nreturn [{ json: {\n  article_id: ctx.article.id,\n  title: ctx.article.title,\n  description: ctx.article.description || '',\n  topic: ctx.article.topic || 'Artificial intelligence',\n  vector_literal: vecLiteral,\n  should_cluster: Boolean(m.should_cluster && m.event_id),\n  matched_event_id: m.event_id || null,\n  similarity_score: Number(m.sim || 1.0),\n  is_semantic_dup: Boolean(m.is_semantic_dup)\n} }];"
+      }
+    },
+    {
+      "id": "567c6505-b19f-56b4-8cfd-c1ba0ac258e4",
+      "name": "Attach to Existing Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2340,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d0a447de-b037-52d9-91c0-c455c23c0d93",
+              "leftValue": "={{ $json.should_cluster }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2fd7fd39-8aa3-5229-87be-94608bb1281f",
+      "name": "Attach Independent Source to Event",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2600,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH link_ins AS (\n  INSERT INTO event_articles (event_id, article_id, similarity_score, is_primary_article, is_independent_source)\n  VALUES ($1::uuid, $2::uuid, $3::numeric, FALSE, TRUE)\n  ON CONFLICT DO NOTHING\n  RETURNING article_id\n),\nart_upd AS (\n  UPDATE articles\n  SET status = CASE WHEN $4::boolean THEN 'deduplicated' ELSE 'new' END, updated_at = NOW()\n  WHERE id = $2::uuid\n)\nUPDATE intelligence_events\nSET source_count = source_count + 1,\n    independent_source_count = independent_source_count + 1,\n    last_seen_at = NOW(),\n    updated_at = NOW()\nWHERE event_id = $1::uuid\nRETURNING event_id, source_count, independent_source_count;",
+        "options": {
+          "queryReplacement": "={{ [$json.matched_event_id, $json.article_id, $json.similarity_score, $json.is_semantic_dup] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "aa620134-cdfa-5b35-92ab-9b65991b00a2",
+      "name": "Create New Intelligence Event",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2600,
+        540
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH new_ev AS (\n  INSERT INTO intelligence_events (event_title, event_summary, topic, semantic_embedding, source_count, independent_source_count)\n  VALUES ($1, $2, $3, NULLIF($4, '')::vector, 1, 1)\n  RETURNING event_id\n),\nlink_ins AS (\n  INSERT INTO event_articles (event_id, article_id, similarity_score, is_primary_article, is_independent_source)\n  SELECT event_id, $5::uuid, 1.0000, TRUE, TRUE FROM new_ev\n)\nSELECT event_id FROM new_ev;",
+        "options": {
+          "queryReplacement": "={{ [$json.title, $json.description, $json.topic, $json.vector_literal || '', $json.article_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "03b5ade6-a500-5ead-9daf-2f563caf8ad9",
+      "name": "Deduplication Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2880,
+        360
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Sub-workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Layer 2: Check Content Hash & Syndication",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test Trigger": {
+      "main": [
+        [
+          {
+            "node": "Layer 2: Check Content Hash & Syndication",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Layer 2: Check Content Hash & Syndication": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Layer 2 Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Evaluate Layer 2 Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Layer 2 Result": {
+      "main": [
+        [
+          {
+            "node": "Exact/Syndicated Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exact/Syndicated Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Link Syndicated Copy to Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Embeddings Enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Link Syndicated Copy to Event": {
+      "main": [
+        [
+          {
+            "node": "Deduplication Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Deduplication Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings Enabled?": {
+      "main": [
+        [
+          {
+            "node": "Generate Gemini Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fallback: Trigram Event Cluster Match",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Gemini Embedding": {
+      "main": [
+        [
+          {
+            "node": "Format Vector Literal",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fallback: Trigram Event Cluster Match",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Vector Literal": {
+      "main": [
+        [
+          {
+            "node": "Layer 3 & 4: pgvector Cluster Match",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Layer 3 & 4: pgvector Cluster Match": {
+      "main": [
+        [
+          {
+            "node": "Decide Cluster or New Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fallback: Trigram Event Cluster Match",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fallback: Trigram Event Cluster Match": {
+      "main": [
+        [
+          {
+            "node": "Decide Cluster or New Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Decide Cluster or New Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Cluster or New Event": {
+      "main": [
+        [
+          {
+            "node": "Attach to Existing Event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach to Existing Event?": {
+      "main": [
+        [
+          {
+            "node": "Attach Independent Source to Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create New Intelligence Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Independent Source to Event": {
+      "main": [
+        [
+          {
+            "node": "Deduplication Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Deduplication Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create New Intelligence Event": {
+      "main": [
+        [
+          {
+            "node": "Deduplication Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Deduplication Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 300
+  },
+  "versionId": "cf021271-381d-5569-b1ad-1969213c1727",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Deduplication"
+    }
+  ]
+}

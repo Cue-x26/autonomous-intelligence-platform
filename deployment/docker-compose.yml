@@ -1,0 +1,153 @@
+# Production Docker Compose for Autonomous AI Intelligence & Research Platform
+# Single-VPS hardened stack (4 GB RAM target, zero Redis overhead):
+#   PostgreSQL 16 (pgvector, tuned for low RAM) + n8n 2.45.4 (localhost-bound) + Caddy 2.9 HTTPS
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: aip_postgres
+    restart: unless-stopped
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=256MB"
+      - "-c"
+      - "effective_cache_size=768MB"
+      - "-c"
+      - "work_mem=8MB"
+      - "-c"
+      - "maintenance_work_mem=128MB"
+      - "-c"
+      - "max_connections=50"
+      - "-c"
+      - "log_min_duration_statement=2000"
+    environment:
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-aip_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?POSTGRES_ADMIN_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-aip_intelligence}
+      TZ: ${GENERIC_TIMEZONE:-Asia/Kolkata}
+    volumes:
+      - aip_pg_data:/var/lib/postgresql/data
+      - ../database/migrations:/docker-entrypoint-initdb.d:ro
+    # NEVER publish PostgreSQL port 5432 to public interfaces
+    networks:
+      - aip_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_ADMIN_USER:-aip_admin} -d ${POSTGRES_DB:-aip_intelligence}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+  n8n:
+    # Pinned to 2.45.4 stable (fixes Postgres v2.5 queryReplacement comma-splitting #40022; avoids 1.x EOL)
+    image: n8nio/n8n:2.45.4
+    container_name: aip_n8n
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      # Bound strictly to localhost; reverse proxy terminates TLS externally
+      - "127.0.0.1:5678:5678"
+    environment:
+      # Core n8n Networking & Security
+      N8N_HOST: ${N8N_HOST:?N8N_HOST is required}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: https
+      WEBHOOK_URL: https://${N8N_HOST}/
+      N8N_EDITOR_BASE_URL: https://${N8N_HOST}/
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?N8N_ENCRYPTION_KEY is required}
+      N8N_SECURE_COOKIE: "true"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      NODE_FUNCTION_ALLOW_BUILTIN: "crypto"
+
+      # Single-VPS Resource & Concurrency Guardrails (no Redis required)
+      N8N_CONCURRENCY_PRODUCTION_LIMIT: "5"
+      EXECUTIONS_TIMEOUT: "1800"
+      EXECUTIONS_TIMEOUT_MAX: "3600"
+      N8N_PAYLOAD_SIZE_MAX: "16"
+      NODE_OPTIONS: "--max-old-space-size=1536"
+
+      # Timezone
+      GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-Asia/Kolkata}
+      TZ: ${GENERIC_TIMEZONE:-Asia/Kolkata}
+
+      # n8n Internal Metadata DB (separate schema inside PostgreSQL)
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB:-aip_intelligence}
+      DB_POSTGRESDB_SCHEMA: n8n_internal
+      DB_POSTGRESDB_USER: ${POSTGRES_ADMIN_USER:-aip_admin}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?POSTGRES_ADMIN_PASSWORD is required}
+
+      # Execution Retention & Pruning (7-day / 5k cap prevents disk exhaustion on 40GB VPS)
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+      EXECUTIONS_DATA_PRUNE_MAX_COUNT: "5000"
+      N8N_LOG_LEVEL: ${N8N_LOG_LEVEL:-info}
+      N8N_LOG_OUTPUT: "console"
+
+      # Model & Feature Config (non-secret runtime knobs; API keys stay in n8n Credentials!)
+      GEMINI_TRIAGE_MODEL: ${GEMINI_TRIAGE_MODEL:-gemini-2.5-flash}
+      GEMINI_RESEARCH_MODEL: ${GEMINI_RESEARCH_MODEL:-gemini-2.5-flash}
+      GEMINI_SYNTHESIS_MODEL: ${GEMINI_SYNTHESIS_MODEL:-gemini-2.5-pro}
+      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-001}
+      ENABLE_VECTOR_EMBEDDINGS: ${ENABLE_VECTOR_EMBEDDINGS:-true}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-intelligence@example.com}
+      SMTP_TO_EMAIL: ${SMTP_TO_EMAIL:-owner@example.com}
+    volumes:
+      - aip_n8n_data:/home/node/.n8n
+    networks:
+      - aip_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: aip_caddy
+    restart: unless-stopped
+    depends_on:
+      n8n:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      N8N_HOST: ${N8N_HOST:?N8N_HOST is required}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required}
+    volumes:
+      - ./reverse-proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - aip_caddy_data:/data
+      - aip_caddy_config:/config
+    networks:
+      - aip_internal
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+networks:
+  aip_internal:
+    driver: bridge
+
+volumes:
+  aip_pg_data:
+  aip_n8n_data:
+  aip_caddy_data:
+  aip_caddy_config:

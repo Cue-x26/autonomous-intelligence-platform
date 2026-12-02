@@ -1,0 +1,419 @@
+{
+  "name": "18 - Email Delivery Engine (Outbox)",
+  "nodes": [
+    {
+      "id": "94e5d163-c44d-5bde-a725-0c72998d94ba",
+      "name": "Every 10 Minutes Outbox Sweep",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        220
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bfee94af-96a1-5f52-a5da-07c4dc5e7f85",
+      "name": "Immediate Delivery Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        400
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "0b9ab5b1-c6e7-5fd8-9ca9-170c56cbf507",
+      "name": "Manual Delivery Sweep",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        580
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "b26ae851-fe2c-54cb-9b57-4d1ac682bf90",
+      "name": "Atomically Claim Pending Outbox Emails",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        280,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH picked AS (\n  SELECT report_id FROM report_outbox\n  WHERE status IN ('pending', 'retry_scheduled')\n    AND next_attempt_at <= NOW()\n    AND attempt_count < max_attempts\n  ORDER BY created_at ASC\n  LIMIT 10\n  FOR UPDATE SKIP LOCKED\n)\nUPDATE report_outbox r\nSET status = 'sending',\n    sending_started_at = NOW(),\n    attempt_count = r.attempt_count + 1\nFROM picked p\nWHERE r.report_id = p.report_id\nRETURNING r.report_id, r.report_type, r.recipient, r.subject, r.content, r.attempt_count, r.max_attempts;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "334c78c0-f845-58d4-94df-bfc80fbd2700",
+      "name": "Has Outbox Items?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        540,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e19192a8-2470-5c55-b77d-1e164553718b",
+              "leftValue": "={{ Boolean($json.report_id) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "44d99b31-2213-5b6c-90b3-196e26dc8536",
+      "name": "Loop Outbox Emails",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        780,
+        320
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "9c3840ac-5774-570d-9a06-10598e5a4046",
+      "name": "Send HTML Email via SMTP",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1040,
+        380
+      ],
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL || 'intelligence@example.com' }}",
+        "toEmail": "={{ $json.recipient }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.content }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "id": "CRED_SMTP_AIP",
+          "name": "AIP SMTP"
+        }
+      },
+      "retryOnFail": false,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "9240df3c-9691-5369-93b0-bf95c7f9562d",
+      "name": "Mark Email Sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1320,
+        260
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE report_outbox\nSET status = 'sent', sent_at = NOW(), sending_started_at = NULL, last_error = NULL\nWHERE report_id = $1::uuid\nRETURNING report_id, status;",
+        "options": {
+          "queryReplacement": "={{ [$('Loop Outbox Emails').first().json.report_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "74356ee1-d7d5-5fcc-aab6-aa4bf2948365",
+      "name": "Record Failure & Exponential Backoff",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1320,
+        500
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE report_outbox\nSET status = CASE WHEN attempt_count >= max_attempts THEN 'failed_exhausted' ELSE 'retry_scheduled' END,\n    sending_started_at = NULL,\n    last_error = $2,\n    next_attempt_at = NOW() + ((POWER(3, GREATEST(attempt_count - 1, 0)) * 5) || ' minutes')::interval\nWHERE report_id = $1::uuid\nRETURNING report_id, status, attempt_count, max_attempts;",
+        "options": {
+          "queryReplacement": "={{ [$('Loop Outbox Emails').first().json.report_id, String($json.message || $json.error?.message || 'SMTP delivery failed').slice(0, 900)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "2ece12c4-411c-5fb7-8eda-7c11b16da3dd",
+      "name": "Log Retry Exhaustion to Workflow Errors",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1600,
+        500
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO workflow_errors (workflow_name, node_name, error_category, is_retryable, error_message)\nSELECT '18 - Email Delivery Engine (Outbox)', 'Send HTML Email via SMTP', 'transient_http', FALSE,\n       'Email delivery exhausted retries for report_id=' || $1\nWHERE $2 = 'failed_exhausted'\nRETURNING error_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.report_id || '', $json.status || ''] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "25b161b0-aac9-5086-a4db-bf76fe532a40",
+      "name": "Outbox Processing Complete",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        140
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Every 10 Minutes Outbox Sweep": {
+      "main": [
+        [
+          {
+            "node": "Atomically Claim Pending Outbox Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Immediate Delivery Trigger": {
+      "main": [
+        [
+          {
+            "node": "Atomically Claim Pending Outbox Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Delivery Sweep": {
+      "main": [
+        [
+          {
+            "node": "Atomically Claim Pending Outbox Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Atomically Claim Pending Outbox Emails": {
+      "main": [
+        [
+          {
+            "node": "Has Outbox Items?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Outbox Items?": {
+      "main": [
+        [
+          {
+            "node": "Loop Outbox Emails",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Outbox Processing Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Outbox Emails": {
+      "main": [
+        [
+          {
+            "node": "Outbox Processing Complete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send HTML Email via SMTP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send HTML Email via SMTP": {
+      "main": [
+        [
+          {
+            "node": "Mark Email Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Failure & Exponential Backoff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Email Sent": {
+      "main": [
+        [
+          {
+            "node": "Loop Outbox Emails",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Outbox Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Failure & Exponential Backoff": {
+      "main": [
+        [
+          {
+            "node": "Log Retry Exhaustion to Workflow Errors",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Outbox Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Retry Exhaustion to Workflow Errors": {
+      "main": [
+        [
+          {
+            "node": "Loop Outbox Emails",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Outbox Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 600
+  },
+  "versionId": "b2905202-d560-58a8-8a7b-f180c8cc145f",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Delivery"
+    }
+  ]
+}

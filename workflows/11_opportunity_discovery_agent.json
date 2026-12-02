@@ -1,0 +1,643 @@
+{
+  "name": "11 - Opportunity Discovery Agent (Agent 6)",
+  "nodes": [
+    {
+      "id": "8373bfa3-d959-52dd-8aa0-91f1b38b9e19",
+      "name": "Sub-workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "98861760-0f81-5383-bd22-876526de5d68",
+      "name": "Manual Test Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        500
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "f724d53f-925d-587f-9282-3ded12350adb",
+      "name": "Prepare Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first()?.json || {};\nconst modelName = $env.GEMINI_RESEARCH_MODEL || 'gemini-2.5-flash';\nconst systemPrompt = \"# Agent 6: Opportunity Discovery Agent System Prompt\\n\\nYou are a Venture Builder and Applied Product Strategist specializing in identifying concrete, evidence-backed opportunities for small developers, solo founders, or lean startups.\\n\\n## Strict Prohibition\\n- NEVER output generic platitudes like \\\"AI automation is a growing opportunity.\\\"\\n- NEVER fabricate revenue forecasts or claim proven demand without cited evidence.\\n- Every opportunity MUST tie directly to a specific capability shift, gap, or limitation documented in the verified sources.\\n- If no concrete, defensible opportunity exists in this development, return an empty `\\\"opportunities\\\": []` array.\\n\\n## Required JSON Output Schema\\n```json\\n{\\n  \\\"opportunities\\\": [\\n    {\\n      \\\"opportunity_type\\\": \\\"business|technical|product|integration\\\",\\n      \\\"title\\\": \\\"string (specific product/service name or concept)\\\",\\n      \\\"what_changed\\\": \\\"string\\\",\\n      \\\"problem\\\": \\\"string\\\",\\n      \\\"target_audience\\\": \\\"string (specific reachable persona/segment)\\\",\\n      \\\"proposed_solution\\\": \\\"string\\\",\\n      \\\"why_now\\\": \\\"string\\\",\\n      \\\"competitive_landscape\\\": \\\"string\\\",\\n      \\\"existing_limitations\\\": \\\"string\\\",\\n      \\\"smallest_viable_product\\\": \\\"string\\\",\\n      \\\"cheapest_validation_experiment\\\": \\\"string\\\",\\n      \\\"validation_checklist\\\": [\\\"string\\\"],\\n      \\\"required_skills\\\": [\\\"string\\\"],\\n      \\\"required_technology\\\": [\\\"string\\\"],\\n      \\\"implementation_complexity\\\": \\\"low|medium|high|very_high\\\",\\n      \\\"approx_dev_time\\\": \\\"string (e.g., 1-2 weeks)\\\",\\n      \\\"monetization_hypothesis\\\": \\\"string (hypothesis only, no fabricated revenue)\\\",\\n      \\\"risks\\\": [\\\"string\\\"],\\n      \\\"evidence_urls\\\": [\\\"string\\\"],\\n      \\\"recommended_next_action\\\": \\\"string\\\",\\n      \\\"scores\\\": {\\n        \\\"evidence_strength\\\": 0,\\n        \\\"problem_severity\\\": 0,\\n        \\\"customer_accessibility\\\": 0,\\n        \\\"technical_feasibility\\\": 0,\\n        \\\"competition\\\": 0,\\n        \\\"time_to_prototype\\\": 0,\\n        \\\"differentiation\\\": 0,\\n        \\\"execution_difficulty\\\": 0\\n      }\\n    }\\n  ]\\n}\\n```\\nOutput ONLY valid JSON.\\n\";\nconst userPrompt = `Research Analysis: ${JSON.stringify(item.research_analysis || {}).slice(0, 3500)}\nTechnical Analysis: ${JSON.stringify(item.technical_analysis || {}).slice(0, 3000)}\nBusiness Strategy: ${JSON.stringify(item.business_strategy || {}).slice(0, 3000)}\nVerified Claims & Sources: ${JSON.stringify(item.fact_verification || {}).slice(0, 2500)}\nPrimary Source URL: ${item.canonical_url || ''}`;\nconst geminiBody = {\n  systemInstruction: { parts: [{ text: systemPrompt }] },\n  contents: [{ role: 'user', parts: [{ text: userPrompt }] }],\n  generationConfig: {\n    temperature: 0.2,\n    maxOutputTokens: 8192,\n    responseMimeType: 'application/json',\n    thinkingConfig: { thinkingBudget: 1024 }\n  }\n};\nreturn [{\n  json: {\n    ...item,\n    _agent_name: 'opportunity_discovery',\n    _workflow_name: '11 - Opportunity Discovery Agent (Agent 6)',\n    _model_name: modelName,\n    _started_ms: Date.now(),\n    _gemini_body: geminiBody\n  }\n}];"
+      }
+    },
+    {
+      "id": "280c3d70-a973-5c66-8b03-c943e8c9e18c",
+      "name": "Call Gemini API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        360
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json._model_name }}:generateContent",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json._gemini_body) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CRED_GEMINI_API",
+          "name": "Gemini API Header Auth"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "09817be5-89da-53b5-b7c8-64d71d6d5368",
+      "name": "Validate JSON Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        280
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const resp = $input.first()?.json || {};\nconst prev = $('Prepare Prompt').first()?.json || {};\nconst startMs = prev._started_ms || Date.now();\nconst durationMs = Math.max(1, Date.now() - startMs);\nconst text = resp?.candidates?.[0]?.content?.parts?.[0]?.text || '';\nconst usage = resp?.usageMetadata || {};\nconst inTok = Number(usage.promptTokenCount || 0);\nconst outTok = Number(usage.candidatesTokenCount || 0) + Number(usage.thoughtsTokenCount || 0);\nconst modelName = prev._model_name || 'gemini-2.5-flash';\n\nfunction tryParseJson(raw) {\n  if (!raw || typeof raw !== 'string') return { ok: false, error: 'Empty response text' };\n  let cleaned = raw.trim();\n  if (cleaned.startsWith('```')) {\n    cleaned = cleaned.replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/, '').trim();\n  }\n  try {\n    const parsed = JSON.parse(cleaned);\n    if (parsed && typeof parsed === 'object') return { ok: true, data: parsed };\n    return { ok: false, error: 'Parsed JSON is not an object' };\n  } catch (e) {\n    // Attempt extracting outermost JSON object\n    const first = cleaned.indexOf('{');\n    const last = cleaned.lastIndexOf('}');\n    if (first !== -1 && last > first) {\n      try {\n        const sub = JSON.parse(cleaned.slice(first, last + 1));\n        return { ok: true, data: sub };\n      } catch (e2) {\n        return { ok: false, error: e2.message };\n      }\n    }\n    return { ok: false, error: e.message };\n  }\n}\n\nconst check = tryParseJson(text);\nconst pt = prev.llm_pricing || {};\nconst r = pt[modelName] || (modelName.includes('pro') ? { input: 1.25, output: 10.0 } : { input: 0.15, output: 0.60 });\nconst estCost = Number((((inTok * Number(r.input || 0)) + (outTok * Number(r.output || 0))) / 1000000).toFixed(6));\n\nreturn [{\n  json: {\n    ...prev,\n    _parse_ok: check.ok,\n    _parse_error: check.error || null,\n    _raw_text: text.slice(0, 12000),\n    _parsed: check.ok ? check.data : null,\n    _usage: { input_tokens: inTok, output_tokens: outTok, estimated_cost_usd: estCost, duration_ms: durationMs, model_name: modelName }\n  }\n}];"
+      }
+    },
+    {
+      "id": "e8b919cc-a8b4-5938-b6fe-d752dbd61244",
+      "name": "Is Valid JSON?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1020,
+        280
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e6638ba8-c94e-52f8-ac4f-76bc1333eaf5",
+              "leftValue": "={{ $json._parse_ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "54d25f4d-376e-57e7-9f99-3e14723a514c",
+      "name": "Prepare JSON Repair",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nconst repairBody = {\n  systemInstruction: { parts: [{ text: 'You are a strict JSON repair tool. Fix the malformed JSON below to strictly match the requested schema. Output ONLY valid JSON with no commentary or markdown fences.' }] },\n  contents: [{ role: 'user', parts: [{ text: 'Error: ' + item._parse_error + '\\nMalformed text:\\n' + item._raw_text }] }],\n  generationConfig: { temperature: 0.0, maxOutputTokens: 4096, responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 0 } }\n};\nreturn [{ json: { ...item, _repair_body: repairBody } }];"
+      }
+    },
+    {
+      "id": "4a15af02-6888-5be2-8615-0fdff9866b26",
+      "name": "Call Gemini Repair",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json._model_name }}:generateContent",
+        "options": {
+          "timeout": 45000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json._repair_body) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CRED_GEMINI_API",
+          "name": "Gemini API Header Auth"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "03146b69-2583-5c58-ab88-5976f7f4d38d",
+      "name": "Validate Repaired JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const resp = $input.first()?.json || {};\nconst prev = $('Prepare JSON Repair').first().json;\nconst raw = (resp?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim().replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/, '').trim();\nlet parsed = null, ok = false, err = null;\ntry {\n  parsed = JSON.parse(raw);\n  ok = parsed && typeof parsed === 'object';\n} catch (e) {\n  err = e.message;\n}\nconst u = resp?.usageMetadata || {};\nconst inTok = (prev._usage?.input_tokens || 0) + Number(u.promptTokenCount || 0);\nconst outTok = (prev._usage?.output_tokens || 0) + Number(u.candidatesTokenCount || 0) + Number(u.thoughtsTokenCount || 0);\nreturn [{\n  json: {\n    ...prev,\n    _parse_ok: ok,\n    _parse_error: err,\n    _parsed: parsed,\n    _repaired: ok,\n    _usage: { ...prev._usage, input_tokens: inTok, output_tokens: outTok }\n  }\n}];"
+      }
+    },
+    {
+      "id": "985835db-e0e3-5d81-9f21-edb5142dc673",
+      "name": "Repair Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5524db87-bdb0-5c3d-bc1e-6f9f500e5c03",
+              "leftValue": "={{ $json._parse_ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dde813f5-5a2f-5187-9403-388994623d8b",
+      "name": "Classify Agent Failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        660
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const err = $input.first()?.json || {};\nconst prev = $('Prepare Prompt').first()?.json || {};\nconst msg = String(err.message || err.error?.message || JSON.stringify(err)).slice(0, 1000);\nconst hdrs = err.response?.headers || err.headers || {};\nconst ra = hdrs['retry-after'] || hdrs['Retry-After'] || null;\nconst retryAfterSec = ra && !Number.isNaN(Number(ra)) ? Math.min(3600, Math.max(5, Number(ra))) : 0;\nconst isRateLimit = Number(err.statusCode || err.httpCode || 0) === 429 || msg.includes('429') || msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('rate');\nreturn [{\n  json: {\n    job_id: prev.job_id || null,\n    article_id: prev.article_id || null,\n    agent_name: prev._agent_name || 'unknown',\n    workflow_name: prev._workflow_name || 'unknown',\n    model_name: prev._model_name || 'gemini-2.5-flash',\n    status: isRateLimit ? 'rate_limited' : 'failed',\n    error_message: msg,\n    duration_ms: Math.max(1, Date.now() - (prev._started_ms || Date.now())),\n    retry_after_sec: retryAfterSec || (isRateLimit ? 60 : 0),\n    agent_ok: false\n  }\n}];"
+      }
+    },
+    {
+      "id": "ff701072-2ec8-54ff-a474-6cdb62b9814f",
+      "name": "Log Failed Agent Run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1520,
+        660
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO agent_runs (job_id, article_id, agent_name, workflow_name, model_name, status, duration_ms, error_message)\n           VALUES (NULLIF($1, '')::uuid, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7::int, $8)\n           RETURNING run_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.job_id || '', $json.article_id || '', $json.agent_name, $json.workflow_name, $json.model_name, $json.status, $json.duration_ms, $json.error_message] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "ae90b017-84b3-5aa6-ad75-a4eff998e657",
+      "name": "Return Failure Envelope",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1780,
+        660
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const prev = $('Classify Agent Failure').first().json;\nreturn [{ json: { agent_ok: false, agent_name: prev.agent_name, status: prev.status, retry_after_sec: prev.retry_after_sec || 0, error: prev.error_message } }];"
+      }
+    },
+    {
+      "id": "289a9a3c-5e19-50b3-b592-d0e470499519",
+      "name": "Format Agent Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2460,
+        260
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nconst rawOpps = Array.isArray(item._parsed?.opportunities) ? item._parsed.opportunities : [];\nconst clamp = v => Math.max(0, Math.min(100, Number(v) || 0));\nconst enriched = rawOpps.slice(0, 3).map(o => {\n  const sc = o.scores || {};\n  const ev = clamp(sc.evidence_strength), ps = clamp(sc.problem_severity), ca = clamp(sc.customer_accessibility);\n  const tf = clamp(sc.technical_feasibility), cp = clamp(sc.competition), tp = clamp(sc.time_to_prototype);\n  const df = clamp(sc.differentiation), ed = clamp(sc.execution_difficulty);\n  // Deterministic 8-axis composite score (higher competition/difficulty scores mean more favorable/easier)\n  const composite = Number((ev*0.20 + ps*0.18 + ca*0.14 + tf*0.14 + cp*0.08 + tp*0.10 + df*0.10 + ed*0.06).toFixed(2));\n  return { ...o, scores: { ev, ps, ca, tf, cp, tp, df, ed }, composite_score: composite };\n});\nreturn [{ json: { ...item, agent_ok: true, agent_output: { opportunities: enriched }, opportunities_json: JSON.stringify(enriched) } }];"
+      }
+    },
+    {
+      "id": "e8e1e90b-65c7-58cd-98f3-f77a11416ac5",
+      "name": "Log Successful Agent Run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2720,
+        260
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO agent_runs (job_id, article_id, agent_name, workflow_name, model_name, status, input_tokens, output_tokens, estimated_cost_usd, duration_ms, repair_attempts, output_json)\n           VALUES (NULLIF($1, '')::uuid, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7::int, $8::int, $9::numeric, $10::int, $11::smallint, $12::jsonb)\n           RETURNING run_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.job_id || '', $json.article_id || '', $json._agent_name, $json._workflow_name, $json._usage.model_name, $json._repaired ? 'repaired_json' : 'success', $json._usage.input_tokens, $json._usage.output_tokens, $json._usage.estimated_cost_usd, $json._usage.duration_ms, $json._repaired ? 1 : 0, JSON.stringify($json.agent_output || {})] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "1686a40c-0b99-5435-a8a0-f8033abd4a58",
+      "name": "Restore Formatted Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2960,
+        260
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return $('Format Agent Output').all();"
+      }
+    },
+    {
+      "id": "88d8ea6b-dc1d-5f1a-a88e-7212e62e75cb",
+      "name": "Persist Domain Records",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3200,
+        260
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins_opp AS (\n  INSERT INTO opportunities (\n    job_id, event_id, opportunity_type, title, what_changed, problem, target_audience,\n    proposed_solution, why_now, competitive_landscape, existing_limitations,\n    smallest_viable_product, cheapest_validation_experiment, validation_checklist_json,\n    required_skills, required_technology, implementation_complexity, approx_dev_time,\n    monetization_hypothesis, risks_json, recommended_next_action,\n    evidence_strength_score, problem_severity_score, customer_accessibility_score,\n    technical_feasibility_score, competition_score, time_to_prototype_score,\n    differentiation_score, execution_difficulty_score, composite_score, status\n  )\n  SELECT NULLIF($1, '')::uuid, NULLIF($2, '')::uuid,\n         CASE WHEN (o->>'opportunity_type') IN ('business','technical','product','integration') THEN o->>'opportunity_type' ELSE 'business' END,\n         COALESCE(o->>'title', 'Untitled Opportunity'),\n         COALESCE(o->>'what_changed', 'See research result'),\n         COALESCE(o->>'problem', 'Unspecified'),\n         COALESCE(o->>'target_audience', 'Unspecified'),\n         COALESCE(o->>'proposed_solution', 'Unspecified'),\n         COALESCE(o->>'why_now', 'Recent capability shift'),\n         o->>'competitive_landscape', o->>'existing_limitations',\n         o->>'smallest_viable_product', o->>'cheapest_validation_experiment',\n         COALESCE(o->'validation_checklist', '[]'::jsonb),\n         COALESCE(o->'required_skills', '[]'::jsonb),\n         COALESCE(o->'required_technology', '[]'::jsonb),\n         CASE WHEN (o->>'implementation_complexity') IN ('low','medium','high','very_high') THEN o->>'implementation_complexity' ELSE 'medium' END,\n         o->>'approx_dev_time', o->>'monetization_hypothesis',\n         COALESCE(o->'risks', '[]'::jsonb), o->>'recommended_next_action',\n         COALESCE((o->'scores'->>'ev')::numeric, 0),\n         COALESCE((o->'scores'->>'ps')::numeric, 0),\n         COALESCE((o->'scores'->>'ca')::numeric, 0),\n         COALESCE((o->'scores'->>'tf')::numeric, 0),\n         COALESCE((o->'scores'->>'cp')::numeric, 0),\n         COALESCE((o->'scores'->>'tp')::numeric, 0),\n         COALESCE((o->'scores'->>'df')::numeric, 0),\n         COALESCE((o->'scores'->>'ed')::numeric, 0),\n         COALESCE((o->>'composite_score')::numeric, 0),\n         'validation_needed'\n  FROM jsonb_array_elements($3::jsonb) AS o\n  RETURNING opportunity_id, title\n),\nopp_ev_src AS (\n  SELECT io.opportunity_id,\n         COALESCE(NULLIF(ev_url, ''), NULLIF($4, '')) AS source_url,\n         'Cited by Opportunity Discovery Agent (Agent 6) for: ' || io.title AS rationale\n  FROM ins_opp io\n  JOIN jsonb_array_elements($3::jsonb) AS o ON COALESCE(o->>'title', 'Untitled Opportunity') = io.title\n  LEFT JOIN LATERAL jsonb_array_elements_text(\n    CASE WHEN jsonb_typeof(o->'evidence_urls') = 'array' AND jsonb_array_length(o->'evidence_urls') > 0\n         THEN o->'evidence_urls'\n         ELSE jsonb_build_array($4) END\n  ) AS ev_url ON TRUE\n  WHERE COALESCE(NULLIF(ev_url, ''), NULLIF($4, '')) IS NOT NULL\n),\nins_ev AS (\n  INSERT INTO opportunity_evidence (opportunity_id, evidence_id, source_url, rationale)\n  SELECT s.opportunity_id,\n         (SELECT re.evidence_id FROM research_evidence re WHERE re.job_id = NULLIF($1, '')::uuid AND re.source_url = s.source_url LIMIT 1),\n         s.source_url,\n         s.rationale\n  FROM opp_ev_src s\n  ON CONFLICT (opportunity_id, source_url) DO NOTHING\n  RETURNING opportunity_id\n)\nSELECT\n  (SELECT COUNT(*) FROM ins_opp) AS inserted_opportunities,\n  (SELECT COUNT(*) FROM ins_ev) AS inserted_opportunity_evidence;",
+        "options": {
+          "queryReplacement": "={{ [$json.job_id || '', $json.event_id || '', $json.opportunities_json || '[]', $json.canonical_url || ''] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "4a4646a1-f687-57c9-87a2-8bdfe779377a",
+      "name": "Return Agent Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3460,
+        260
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return $('Format Agent Output').all();"
+      }
+    }
+  ],
+  "connections": {
+    "Log Successful Agent Run": {
+      "main": [
+        [
+          {
+            "node": "Restore Formatted Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Restore Formatted Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Formatted Output": {
+      "main": [
+        [
+          {
+            "node": "Persist Domain Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Domain Records": {
+      "main": [
+        [
+          {
+            "node": "Return Agent Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Agent Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sub-workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Prompt": {
+      "main": [
+        [
+          {
+            "node": "Call Gemini API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Gemini API": {
+      "main": [
+        [
+          {
+            "node": "Validate JSON Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Classify Agent Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate JSON Output": {
+      "main": [
+        [
+          {
+            "node": "Is Valid JSON?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid JSON?": {
+      "main": [
+        [
+          {
+            "node": "Format Agent Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare JSON Repair",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare JSON Repair": {
+      "main": [
+        [
+          {
+            "node": "Call Gemini Repair",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Gemini Repair": {
+      "main": [
+        [
+          {
+            "node": "Validate Repaired JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Classify Agent Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Repaired JSON": {
+      "main": [
+        [
+          {
+            "node": "Repair Succeeded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Repair Succeeded?": {
+      "main": [
+        [
+          {
+            "node": "Format Agent Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Classify Agent Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Agent Failure": {
+      "main": [
+        [
+          {
+            "node": "Log Failed Agent Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Failed Agent Run": {
+      "main": [
+        [
+          {
+            "node": "Return Failure Envelope",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Failure Envelope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Agent Output": {
+      "main": [
+        [
+          {
+            "node": "Log Successful Agent Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 300
+  },
+  "versionId": "f839391c-5c84-5116-973d-1b8bc5c80b74",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Research-Agents"
+    }
+  ]
+}

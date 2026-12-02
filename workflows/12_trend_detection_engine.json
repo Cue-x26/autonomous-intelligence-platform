@@ -1,0 +1,374 @@
+{
+  "name": "12 - Trend Detection Engine (Agent 7)",
+  "nodes": [
+    {
+      "id": "e572d577-aff8-592d-bf39-b4d6a441d6c1",
+      "name": "Daily 06:30 IST Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        260
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 6 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "7a753340-35da-54da-83ac-5d7172c54faa",
+      "name": "Manual Trend Analysis Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        440
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "c44d855a-7ab5-5b6c-9af6-237ff4d95274",
+      "name": "Calculate Multi-Window Quantitative Metrics",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        280,
+        350
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Deterministic multi-window aggregation across topic, entity, and technology dimensions (1d, 7d, 30d, 90d, 180d)\nWITH windows(window_days) AS (VALUES (1), (7), (30), (90), (180)),\nvol AS (\n  SELECT w.window_days,\n         COUNT(a.id) FILTER (WHERE a.discovered_at >= NOW() - (w.window_days || ' days')::interval) AS curr_total,\n         COUNT(a.id) FILTER (WHERE a.discovered_at >= NOW() - ((w.window_days * 2) || ' days')::interval\n                             AND a.discovered_at < NOW() - (w.window_days || ' days')::interval) AS prev_total\n  FROM windows w\n  LEFT JOIN articles a ON a.discovered_at >= NOW() - ((w.window_days * 2) || ' days')::interval\n  GROUP BY w.window_days\n),\ntopic_stats AS (\n  SELECT w.window_days,\n         'topic'::text AS dimension_type,\n         COALESCE(a.topic, 'Uncategorized') AS dimension_value,\n         COUNT(a.id) FILTER (WHERE a.discovered_at >= NOW() - (w.window_days || ' days')::interval) AS curr_count,\n         COUNT(a.id) FILTER (WHERE a.discovered_at >= NOW() - ((w.window_days * 2) || ' days')::interval\n                             AND a.discovered_at < NOW() - (w.window_days || ' days')::interval) AS prev_count,\n         COUNT(DISTINCT a.source_name) FILTER (WHERE a.discovered_at >= NOW() - (w.window_days || ' days')::interval) AS indep_sources,\n         COUNT(DISTINCT ea.event_id) FILTER (WHERE a.discovered_at >= NOW() - (w.window_days || ' days')::interval) AS event_count,\n         COALESCE(AVG(a.overall_priority) FILTER (WHERE a.discovered_at >= NOW() - (w.window_days || ' days')::interval), 50) AS avg_priority\n  FROM windows w\n  JOIN articles a ON a.discovered_at >= NOW() - ((w.window_days * 2) || ' days')::interval\n  LEFT JOIN event_articles ea ON ea.article_id = a.id\n  GROUP BY w.window_days, COALESCE(a.topic, 'Uncategorized')\n),\nentity_stats AS (\n  SELECT w.window_days,\n         CASE WHEN me.entity_type IN ('technology', 'github_repo') THEN 'technology'::text ELSE 'entity'::text END AS dimension_type,\n         me.name AS dimension_value,\n         COUNT(a.id) FILTER (WHERE a.discovered_at >= NOW() - (w.window_days || ' days')::interval) AS curr_count,\n         COUNT(a.id) FILTER (WHERE a.discovered_at >= NOW() - ((w.window_days * 2) || ' days')::interval\n                             AND a.discovered_at < NOW() - (w.window_days || ' days')::interval) AS prev_count,\n         COUNT(DISTINCT a.source_name) FILTER (WHERE a.discovered_at >= NOW() - (w.window_days || ' days')::interval) AS indep_sources,\n         COUNT(DISTINCT ea.event_id) FILTER (WHERE a.discovered_at >= NOW() - (w.window_days || ' days')::interval) AS event_count,\n         COALESCE(AVG(a.overall_priority) FILTER (WHERE a.discovered_at >= NOW() - (w.window_days || ' days')::interval), 50) AS avg_priority\n  FROM windows w\n  JOIN monitored_entities me ON me.enabled = TRUE\n  JOIN articles a ON a.discovered_at >= NOW() - ((w.window_days * 2) || ' days')::interval\n                 AND (a.title ILIKE '%' || me.name || '%' OR COALESCE(a.description, '') ILIKE '%' || me.name || '%')\n  LEFT JOIN event_articles ea ON ea.article_id = a.id\n  GROUP BY w.window_days,\n           CASE WHEN me.entity_type IN ('technology', 'github_repo') THEN 'technology'::text ELSE 'entity'::text END,\n           me.name\n),\ncombined AS (\n  SELECT * FROM topic_stats\n  UNION ALL\n  SELECT * FROM entity_stats\n)\nSELECT ts.window_days, ts.dimension_type, ts.dimension_value,\n       ts.curr_count AS article_count,\n       ts.event_count,\n       ts.indep_sources AS independent_source_count,\n       ts.prev_count AS baseline_article_count,\n       ROUND(COALESCE(v.curr_total::numeric / NULLIF(v.prev_total, 0), 1.0), 4) AS ingestion_volume_ratio,\n       ROUND(\n         CASE WHEN ts.prev_count = 0 THEN CASE WHEN ts.curr_count >= 3 THEN 100.0 ELSE 25.0 END\n         ELSE (((ts.curr_count / GREATEST(COALESCE(v.curr_total::numeric / NULLIF(v.prev_total, 0), 1.0), 0.25)) - ts.prev_count) / GREATEST(ts.prev_count, 1)) * 100.0\n         END, 2\n       ) AS growth_rate_pct,\n       ROUND(ts.avg_priority::numeric, 2) AS avg_priority,\n       (SELECT config_value FROM configuration WHERE config_key = 'llm_pricing_usd_per_1m') AS llm_pricing\nFROM combined ts\nJOIN vol v ON v.window_days = ts.window_days\nWHERE ts.curr_count > 0\nORDER BY ts.window_days ASC, ts.dimension_type ASC, ts.curr_count DESC;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "10b4556a-dead-550f-9f8d-d8410fd33125",
+      "name": "Compute Deterministic Trend Scores & Z-Scores",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        350
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const rows = $input.all().map(i => i.json).filter(r => r && r.dimension_value);\nif (rows.length === 0) return [{ json: { _empty: true } }];\n\nconst llmPricing = rows[0]?.llm_pricing || {};\nconst byWin = {};\nfor (const r of rows) {\n  const key = `${r.window_days}:${r.dimension_type}`;\n  byWin[key] = byWin[key] || [];\n  byWin[key].push(r);\n}\n\nconst scored = [];\nfor (const list of Object.values(byWin)) {\n  const growths = list.map(x => Number(x.growth_rate_pct || 0));\n  const mean = growths.reduce((a, b) => a + b, 0) / growths.length;\n  const variance = growths.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / Math.max(1, growths.length);\n  const std = Math.sqrt(variance) || 1;\n\n  for (const r of list) {\n    const g = Number(r.growth_rate_pct || 0);\n    const z = Number(((g - mean) / std).toFixed(3));\n    const freqScore = Math.min(100, Number(r.article_count) * 10);\n    const growthScore = Math.max(0, Math.min(100, 50 + g * 0.5));\n    const divScore = Math.min(100, Number(r.independent_source_count) * 20);\n    const impactScore = Number(r.avg_priority || 50);\n    const trendScore = Number((freqScore*0.25 + growthScore*0.30 + divScore*0.20 + impactScore*0.25).toFixed(2));\n    let direction = 'stable';\n    if (Number(r.article_count) <= 2 && impactScore >= 75) direction = 'weak_signal';\n    else if (g >= 40 && Number(r.independent_source_count) >= 2) direction = 'accelerating';\n    else if (g >= 15) direction = 'rising';\n    else if (g <= -20) direction = 'declining';\n    const { llm_pricing, ...cleanRow } = r;\n    scored.push({ ...cleanRow, anomaly_z_score: z, trend_score: trendScore, trend_direction: direction });\n  }\n}\n\nconst sys = \"# Agent 7: Trend Analyst System Prompt\\n\\nYou are a Quantitative-Grounded Technology Trend Analyst.\\n\\n## Non-Negotiable Quantitative Rule\\n- All record counts, growth rates, baseline ratios, and z-scores provided in `<VERIFIED_METRICS>` were computed deterministically by PostgreSQL.\\n- **NEVER invent, modify, or extrapolate numerical trend statistics.** Reference only the exact numbers supplied.\\n- Do NOT declare a macro trend from a single isolated article; classify low-count high-impact signals explicitly as `weak_signal`.\\n\\n## Required JSON Output Schema\\n```json\\n{\\n  \\\"trend_interpretations\\\": [\\n    {\\n      \\\"dimension_type\\\": \\\"topic|entity|technology|theme\\\",\\n      \\\"dimension_value\\\": \\\"string\\\",\\n      \\\"window_days\\\": 7,\\n      \\\"classification\\\": \\\"accelerating|rising|stable|declining|weak_signal\\\",\\n      \\\"interpretation\\\": \\\"Concise explanation grounded strictly in the provided metrics and sample events\\\",\\n      \\\"caveat\\\": \\\"Volume shift, coverage bias, or sample-size caveat\\\"\\n    }\\n  ],\\n  \\\"cross_cutting_themes\\\": [\\\"string\\\"],\\n  \\\"overlooked_weak_signals\\\": [\\\"string\\\"]\\n}\\n```\\nOutput ONLY valid JSON.\\n\";\nreturn [{ json: {\n  _empty: false,\n  snapshot_date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()),\n  scored_rows: scored,\n  llm_pricing: llmPricing,\n  _model_name: $env.GEMINI_RESEARCH_MODEL || 'gemini-2.5-flash',\n  _started_ms: Date.now(),\n  _body: {\n    systemInstruction: { parts: [{ text: sys }] },\n    contents: [{ role: 'user', parts: [{ text: '<VERIFIED_METRICS>\\n' + JSON.stringify(scored.slice(0, 40)) + '\\n</VERIFIED_METRICS>' }] }],\n    generationConfig: { temperature: 0.2, maxOutputTokens: 4096, responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 0 } }\n  }\n} }];"
+      }
+    },
+    {
+      "id": "ece8ddd6-884f-5ea1-ba0a-c3fe7e174c6d",
+      "name": "Has Metrics?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        820,
+        350
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3b92b2f6-6ec0-5494-a259-c65509b0c688",
+              "leftValue": "={{ !$json._empty }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5926cffd-60d8-52da-bef9-a47625991e7a",
+      "name": "Call Gemini Trend Analyst",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1080,
+        280
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json._model_name }}:generateContent",
+        "options": {
+          "timeout": 45000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json._body) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CRED_GEMINI_API",
+          "name": "Gemini API Header Auth"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "c0e770fd-8884-5345-ac65-7964985a9e11",
+      "name": "Merge Qualitative Interpretations",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        280
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const base = $('Compute Deterministic Trend Scores & Z-Scores').first().json;\nconst resp = $input.first()?.json || {};\nconst raw = (resp?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim().replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/, '').trim();\nlet parsed = null;\ntry { parsed = JSON.parse(raw); } catch { parsed = null; }\nconst interps = Array.isArray(parsed?.trend_interpretations) ? parsed.trend_interpretations : [];\nconst map = new Map(interps.map(x => [`${x.window_days}:${x.dimension_type || 'topic'}:${x.dimension_value}`, x]));\nconst crossThemes = Array.isArray(parsed?.cross_cutting_themes) ? parsed.cross_cutting_themes : [];\nconst weakSignals = Array.isArray(parsed?.overlooked_weak_signals) ? parsed.overlooked_weak_signals : [];\n\nconst enriched = base.scored_rows.map(r => {\n  const m = map.get(`${r.window_days}:${r.dimension_type}:${r.dimension_value}`) || map.get(`${r.window_days}:topic:${r.dimension_value}`);\n  return {\n    ...r,\n    interpretation: m?.interpretation || `Deterministic ${r.trend_direction} signal: ${r.article_count} articles across ${r.independent_source_count} sources (${r.growth_rate_pct}% volume-adjusted delta).`,\n    caveat: m?.caveat || null,\n    cross_cutting_themes: crossThemes,\n    overlooked_weak_signals: weakSignals\n  };\n});\n\nconst u = resp?.usageMetadata || {};\nconst inTok = Number(u.promptTokenCount || 0), outTok = Number(u.candidatesTokenCount || 0) + Number(u.thoughtsTokenCount || 0);\nconst model = base._model_name || 'gemini-2.5-flash';\nconst rates = (base.llm_pricing || {})[model] || (model.includes('pro') ? { input: 1.25, output: 10.0 } : { input: 0.15, output: 0.60 });\nconst estCost = Number((((inTok * Number(rates.input || 0)) + (outTok * Number(rates.output || 0))) / 1000000).toFixed(6));\nconst agentStatus = parsed ? 'success' : 'failed';\n\nreturn [{ json: {\n  snapshot_date: base.snapshot_date,\n  rows_json: JSON.stringify(enriched),\n  model_name: model,\n  agent_status: agentStatus,\n  in_tok: inTok,\n  out_tok: outTok,\n  est_cost: estCost,\n  duration_ms: Math.max(1, Date.now() - (base._started_ms || Date.now())),\n  error_msg: parsed ? null : String(resp.message || resp.error?.message || 'Trend Analyst returned empty or invalid JSON').slice(0, 800)\n} }];"
+      }
+    },
+    {
+      "id": "85451eae-a53a-563e-bec9-e84f45c00f5f",
+      "name": "Upsert Trend Snapshots",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1600,
+        280
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH up AS (\n  INSERT INTO trend_snapshots (\n    snapshot_date, window_days, dimension_type, dimension_value,\n    article_count, event_count, independent_source_count, baseline_article_count,\n    ingestion_volume_ratio, growth_rate_pct, anomaly_z_score,\n    trend_direction, trend_score, interpretation, metrics_json\n  )\n  SELECT $1::date, (r->>'window_days')::int, r->>'dimension_type', r->>'dimension_value',\n         (r->>'article_count')::int, (r->>'event_count')::int, (r->>'independent_source_count')::int,\n         (r->>'baseline_article_count')::numeric, (r->>'ingestion_volume_ratio')::numeric,\n         (r->>'growth_rate_pct')::numeric, (r->>'anomaly_z_score')::numeric,\n         r->>'trend_direction', (r->>'trend_score')::numeric, r->>'interpretation', r\n  FROM jsonb_array_elements($2::jsonb) AS r\n  ON CONFLICT (snapshot_date, window_days, dimension_type, dimension_value) DO UPDATE\n  SET article_count = EXCLUDED.article_count,\n      growth_rate_pct = EXCLUDED.growth_rate_pct,\n      anomaly_z_score = EXCLUDED.anomaly_z_score,\n      trend_direction = EXCLUDED.trend_direction,\n      trend_score = EXCLUDED.trend_score,\n      interpretation = EXCLUDED.interpretation,\n      metrics_json = EXCLUDED.metrics_json\n  RETURNING snapshot_id\n),\nlog_run AS (\n  INSERT INTO agent_runs (agent_name, workflow_name, model_name, status, input_tokens, output_tokens, estimated_cost_usd, duration_ms, error_message)\n  VALUES ('trend_analyst', '12 - Trend Detection Engine (Agent 7)', $3, $4, $5::int, $6::int, $7::numeric, $8::int, NULLIF($9, ''))\n  RETURNING run_id\n)\nSELECT (SELECT COUNT(*) FROM up) AS upserted_snapshots, (SELECT run_id FROM log_run) AS agent_run_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.snapshot_date, $json.rows_json, $json.model_name, $json.agent_status, $json.in_tok, $json.out_tok, $json.est_cost, $json.duration_ms, $json.error_msg || ''] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "2538c40a-5f59-5554-beab-f8eaa8eb6a07",
+      "name": "No Articles for Trend Window",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        480
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "9527e9c9-c47c-554b-aaf8-38165b01f6fe",
+      "name": "Trend Snapshots Saved",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1880,
+        220
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "f5beddd8-40a1-50c5-9aa9-83551cb31572",
+      "name": "Log Trend Upsert Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1880,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO workflow_errors (workflow_name, node_name, error_category, is_retryable, error_message) VALUES ('12 - Trend Detection Engine (Agent 7)', 'Upsert Trend Snapshots', 'db_error', TRUE, $1) RETURNING error_id;",
+        "options": {
+          "queryReplacement": "={{ [String($json.message || 'Trend snapshot upsert failed').slice(0, 900)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Daily 06:30 IST Trigger": {
+      "main": [
+        [
+          {
+            "node": "Calculate Multi-Window Quantitative Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trend Analysis Trigger": {
+      "main": [
+        [
+          {
+            "node": "Calculate Multi-Window Quantitative Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Multi-Window Quantitative Metrics": {
+      "main": [
+        [
+          {
+            "node": "Compute Deterministic Trend Scores & Z-Scores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Deterministic Trend Scores & Z-Scores": {
+      "main": [
+        [
+          {
+            "node": "Has Metrics?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Metrics?": {
+      "main": [
+        [
+          {
+            "node": "Call Gemini Trend Analyst",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Articles for Trend Window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Gemini Trend Analyst": {
+      "main": [
+        [
+          {
+            "node": "Merge Qualitative Interpretations",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Merge Qualitative Interpretations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Qualitative Interpretations": {
+      "main": [
+        [
+          {
+            "node": "Upsert Trend Snapshots",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Trend Snapshots": {
+      "main": [
+        [
+          {
+            "node": "Trend Snapshots Saved",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Trend Upsert Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 600
+  },
+  "versionId": "4f75c47f-c6f3-5e6d-9b46-122e4d9007f0",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Trends-Reporting"
+    }
+  ]
+}

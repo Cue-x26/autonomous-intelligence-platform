@@ -1,0 +1,237 @@
+{
+  "name": "16 - Weekly Intelligence Report",
+  "nodes": [
+    {
+      "id": "922c6653-8b53-5118-878f-52f0b8789610",
+      "name": "Sunday 09:00 IST Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        260
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "680d511c-573b-5403-a106-3d530569147d",
+      "name": "Manual Weekly Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        440
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "7e52bb70-8d0a-5e14-bd3f-806900dcb96d",
+      "name": "Query 7-Day Intelligence Summary",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        280,
+        350
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  to_char(NOW() AT TIME ZONE 'Asia/Kolkata', 'IYYY-\"W\"IW') AS iso_week,\n  COALESCE((SELECT config_value->>'primary' FROM configuration WHERE config_key = 'email_recipients'), '') AS recipient,\n  COALESCE((SELECT jsonb_agg(r ORDER BY r.overall_score DESC) FROM (\n    SELECT headline, executive_summary, why_it_matters, overall_score, confidence_score, verification_status, source_links_json\n    FROM research_results WHERE created_at >= NOW() - INTERVAL '7 days' ORDER BY overall_score DESC LIMIT 12\n  ) r), '[]'::jsonb) AS top_week_devs,\n  COALESCE((SELECT jsonb_agg(t ORDER BY t.trend_score DESC) FROM (\n    SELECT dimension_value, article_count, independent_source_count, growth_rate_pct, trend_direction, trend_score, interpretation\n    FROM trend_snapshots WHERE window_days = 7 AND snapshot_date >= CURRENT_DATE - INTERVAL '2 days' ORDER BY trend_score DESC LIMIT 8\n  ) t), '[]'::jsonb) AS momentum_trends,\n  COALESCE((SELECT jsonb_agg(o ORDER BY o.composite_score DESC) FROM (\n    SELECT title, problem, target_audience, smallest_viable_product, composite_score, status\n    FROM opportunities WHERE created_at >= NOW() - INTERVAL '7 days' ORDER BY composite_score DESC LIMIT 6\n  ) o), '[]'::jsonb) AS weekly_opps,\n  COALESCE((SELECT jsonb_agg(d) FROM (\n    SELECT headline, verification_status, speculation_notes FROM research_results\n    WHERE created_at >= NOW() - INTERVAL '7 days' AND (verification_status = 'disputed' OR (red_team_review_json->>'should_downgrade_verification')::boolean = TRUE)\n    LIMIT 6\n  ) d), '[]'::jsonb) AS revised_conclusions;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "69843b7b-2ff2-50e6-a18e-c7e0a8ede78f",
+      "name": "Render Weekly HTML Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        350
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const d = $input.first().json;\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');\nconst recipient = (d.recipient && !d.recipient.includes('CHANGE_ME')) ? d.recipient : ($env.SMTP_TO_EMAIL || 'owner@example.com');\nconst devs = d.top_week_devs || [], trends = d.momentum_trends || [], opps = d.weekly_opps || [], rev = d.revised_conclusions || [];\n\nconst html = `<!DOCTYPE html><html><body style=\"font-family:sans-serif;max-width:680px;margin:0 auto;padding:20px;color:#1e293b;\">\n<h1>Weekly Strategic Intelligence Report (${esc(d.iso_week)})</h1>\n<h2>1. Most Important Developments (7 Days)</h2>\n<ul>${devs.map(x => `<li><strong>${esc(x.headline)}</strong> (${esc(x.overall_score)}/100, ${esc(x.verification_status)}) \u2014 ${esc(x.why_it_matters)}</li>`).join('') || '<li>No major developments this week.</li>'}</ul>\n<h2>2. Trends Gaining Momentum (7-Day Metrics)</h2>\n<ul>${trends.map(t => `<li><strong>${esc(t.dimension_value)}</strong> (${esc(t.trend_direction)}): ${esc(t.article_count)} articles, ${esc(t.growth_rate_pct)}% delta \u2014 ${esc(t.interpretation)}</li>`).join('') || '<li>No 7-day snapshots yet.</li>'}</ul>\n<h2>3. Opportunities Worth Investigating</h2>\n<ul>${opps.map(o => `<li><strong>${esc(o.title)}</strong> (${esc(o.composite_score)}/100): ${esc(o.problem)} | MVP: ${esc(o.smallest_viable_product)}</li>`).join('') || '<li>No new opportunities qualified.</li>'}</ul>\n<h2>4. Developments That Changed Previous Conclusions / Disputed Claims</h2>\n<ul>${rev.map(r => `<li><strong>${esc(r.headline)}</strong> [${esc(r.verification_status)}]: ${esc(r.speculation_notes)}</li>`).join('') || '<li>No conclusion reversals recorded this week.</li>'}</ul>\n<h2>5. Next Week's Watchlist</h2>\n<p>Continue tracking accelerating topics (${esc(trends.filter(t => t.trend_direction === 'accelerating').map(t => t.dimension_value).join(', ') || 'none')}) and pending opportunity validations.</p>\n</body></html>`;\n\nreturn [{ json: {\n  idempotency_key: 'weekly-' + d.iso_week,\n  report_type: 'weekly_report',\n  recipient,\n  subject: `[AIP Weekly Intelligence] ${d.iso_week} \u2014 Trends, Opportunities & Watchlist`,\n  content: html\n} }];"
+      }
+    },
+    {
+      "id": "6e0aa07b-57d3-532e-b08f-734d88d063d1",
+      "name": "Insert Weekly Outbox (Idempotent)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        860,
+        350
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO report_outbox (idempotency_key, report_type, recipient, subject, content, status)\nVALUES ($1, $2, $3, $4, $5, 'pending')\nON CONFLICT (idempotency_key) DO NOTHING\nRETURNING report_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.idempotency_key, $json.report_type, $json.recipient, $json.subject, $json.content] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "0a3fb143-087f-56c5-9857-38f79227c8de",
+      "name": "Trigger 18 Email Delivery",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1140,
+        350
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_18",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "c3a6095f-9ab0-5d99-b9e2-be6e7e8e5120",
+      "name": "Weekly Report Complete",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1400,
+        350
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Sunday 09:00 IST Trigger": {
+      "main": [
+        [
+          {
+            "node": "Query 7-Day Intelligence Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Weekly Trigger": {
+      "main": [
+        [
+          {
+            "node": "Query 7-Day Intelligence Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query 7-Day Intelligence Summary": {
+      "main": [
+        [
+          {
+            "node": "Render Weekly HTML Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render Weekly HTML Report": {
+      "main": [
+        [
+          {
+            "node": "Insert Weekly Outbox (Idempotent)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Weekly Outbox (Idempotent)": {
+      "main": [
+        [
+          {
+            "node": "Trigger 18 Email Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger 18 Email Delivery": {
+      "main": [
+        [
+          {
+            "node": "Weekly Report Complete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Weekly Report Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 600
+  },
+  "versionId": "3a5b1ffa-c378-59a6-aef1-25ed92580420",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Trends-Reporting"
+    }
+  ]
+}

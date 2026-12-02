@@ -1,0 +1,288 @@
+{
+  "name": "20 - System Health Monitor",
+  "nodes": [
+    {
+      "id": "61838641-93cb-5537-a115-880990cf77eb",
+      "name": "Every 15 Minutes Health Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        260
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "984a8ee4-6445-5ee0-9c57-2d4f62eafe26",
+      "name": "Manual Health Check",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        440
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "4c398fae-94da-58b3-a030-79a45e9f375a",
+      "name": "Measure Live System Telemetry",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        280,
+        350
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT h.*,\n  (SELECT config_value FROM configuration WHERE config_key = 'alert_thresholds') AS thresholds,\n  COALESCE((SELECT config_value->>'alerts' FROM configuration WHERE config_key = 'email_recipients'), '') AS alert_email\nFROM v_system_health_latest h;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "e0be6947-2826-5a29-81c2-9415ae6a579c",
+      "name": "Evaluate Real Health Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        350
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const h = $input.first().json;\nconst th = h.thresholds || { max_dead_letter_jobs: 3, max_gemini_error_rate_pct: 20, max_brave_error_rate_pct: 25, collector_stale_hours: 14 };\nconst issues = [];\nlet status = 'healthy';\n\nconst collectorAgeHrs = h.last_collector_run ? (Date.now() - new Date(h.last_collector_run).getTime()) / 3600000 : null;\nif (collectorAgeHrs !== null && collectorAgeHrs > Number(th.collector_stale_hours ?? 14)) {\n  issues.push(`Collector stale for ${collectorAgeHrs.toFixed(1)} hours`);\n  status = 'degraded';\n}\nif (Number(h.dead_letter_jobs || 0) >= Number(th.max_dead_letter_jobs ?? 3)) {\n  issues.push(`Dead-letter research jobs: ${h.dead_letter_jobs}`);\n  status = 'critical';\n}\nif (Number(h.gemini_error_rate_pct || 0) >= Number(th.max_gemini_error_rate_pct ?? 20)) {\n  issues.push(`Gemini 24h error rate: ${h.gemini_error_rate_pct}%`);\n  status = status === 'critical' ? 'critical' : 'degraded';\n}\nif (Number(h.brave_error_rate_pct || 0) >= Number(th.max_brave_error_rate_pct ?? 25)) {\n  issues.push(`Brave Search 24h error rate: ${h.brave_error_rate_pct}%`);\n  status = status === 'critical' ? 'critical' : 'degraded';\n}\nif (Number(h.email_failed_24h || 0) > 0) {\n  issues.push(`Exhausted email failures (24h): ${h.email_failed_24h}`);\n  status = 'critical';\n}\n\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');\nconst alertHtml = `<h2>AIP System Health Alert (${esc(status)})</h2><ul>${issues.map(i => `<li>${esc(i)}</li>`).join('')}</ul>`;\nconst recipient = (h.alert_email && !h.alert_email.includes('CHANGE_ME')) ? h.alert_email : ($env.SMTP_TO_EMAIL || 'owner@example.com');\nreturn [{ json: {\n  ...h,\n  overall_status: status,\n  issues,\n  should_alert: status !== 'healthy',\n  recipient,\n  alert_html: alertHtml,\n  alert_key: `health-${status}-${new Date().toISOString().slice(0, 13)}`\n} }];"
+      }
+    },
+    {
+      "id": "7abf5454-8130-54ef-8948-f86d42370b7e",
+      "name": "Persist Health Snapshot",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        840,
+        350
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO system_health (\n  overall_status, last_collector_run, last_research_run, last_report_sent,\n  pending_research_jobs, failed_research_jobs, dead_letter_jobs,\n  avg_processing_duration_ms, gemini_error_rate_pct, brave_error_rate_pct,\n  email_failed_24h, articles_collected_24h, articles_researched_24h,\n  estimated_llm_cost_24h_usd, metrics_json\n) VALUES (\n  $1, NULLIF($2,'')::timestamptz, NULLIF($3,'')::timestamptz, NULLIF($4,'')::timestamptz,\n  $5::int, $6::int, $7::int, $8::int, $9::numeric, $10::numeric,\n  $11::int, $12::int, $13::int, $14::numeric, $15::jsonb\n) RETURNING health_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.overall_status, $json.last_collector_run || '', $json.last_research_run || '', $json.last_report_sent || '', $json.pending_research_jobs, $json.failed_research_jobs, $json.dead_letter_jobs, $json.avg_processing_duration_ms, $json.gemini_error_rate_pct, $json.brave_error_rate_pct, $json.email_failed_24h, $json.articles_collected_24h, $json.articles_researched_24h, $json.estimated_llm_cost_24h_usd, JSON.stringify({ issues: $json.issues })] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "317fec6b-4b5d-59da-8298-6640f53fef46",
+      "name": "Alert Required?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        350
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "389ab9bf-7346-55dd-a9f5-70c869ba6073",
+              "leftValue": "={{ $('Evaluate Real Health Status').first().json.should_alert }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4f7b42f3-e5da-5df2-ac43-0ae2fc56800e",
+      "name": "Queue Deduplicated Health Alert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1380,
+        260
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO report_outbox (idempotency_key, report_type, recipient, subject, content, status)\nVALUES ($1, 'system_health_alert', $2, '[AIP HEALTH ' || upper($3) || '] System Alert', $4, 'pending')\nON CONFLICT (idempotency_key) DO NOTHING\nRETURNING report_id;",
+        "options": {
+          "queryReplacement": "={{ [$('Evaluate Real Health Status').first().json.alert_key, $('Evaluate Real Health Status').first().json.recipient, $('Evaluate Real Health Status').first().json.overall_status, $('Evaluate Real Health Status').first().json.alert_html] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "5c66b567-31af-5858-b6e9-03c771d4db42",
+      "name": "Health Check Complete",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1380,
+        460
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes Health Check": {
+      "main": [
+        [
+          {
+            "node": "Measure Live System Telemetry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Health Check": {
+      "main": [
+        [
+          {
+            "node": "Measure Live System Telemetry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Measure Live System Telemetry": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Real Health Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Real Health Status": {
+      "main": [
+        [
+          {
+            "node": "Persist Health Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Health Snapshot": {
+      "main": [
+        [
+          {
+            "node": "Alert Required?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Required?": {
+      "main": [
+        [
+          {
+            "node": "Queue Deduplicated Health Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Health Check Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Deduplicated Health Alert": {
+      "main": [
+        [
+          {
+            "node": "Health Check Complete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Health Check Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 300
+  },
+  "versionId": "80dd514c-60b8-5823-9209-c5162cc0a58f",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Observability"
+    }
+  ]
+}

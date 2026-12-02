@@ -1,0 +1,968 @@
+{
+  "name": "01 - Intelligence Collector",
+  "nodes": [
+    {
+      "id": "27747596-f6d1-503f-8a8f-13b92d3efeb2",
+      "name": "Every 6 Hours Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        240
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "f413d2cf-ec58-50c9-b8aa-e47ed3ca72f4",
+      "name": "Manual Collection Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        440
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "82fe6881-3243-5235-932c-38a635e78b1c",
+      "name": "Load Enabled Sources & Queries",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        260,
+        340
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s.source_id, s.source_name, s.source_type, s.endpoint, s.source_tier,\n       s.reliability_score, s.rate_limit, s.configuration_json,\n       COALESCE((SELECT jsonb_agg(jsonb_build_object('query', rk.keyword, 'topic', rt.name, 'weight', rk.weight) ORDER BY rk.weight DESC)\n                 FROM research_keywords rk\n                 JOIN research_topics rt ON rt.topic_id = rk.topic_id\n                 WHERE rk.enabled = TRUE AND rt.enabled = TRUE AND rk.keyword_type = 'search_query'), '[]'::jsonb) AS active_queries,\n       COALESCE((SELECT jsonb_agg(rk.keyword)\n                 FROM research_keywords rk WHERE rk.enabled = TRUE AND rk.keyword_type = 'exclude'), '[]'::jsonb) AS excluded_keywords\nFROM sources s\nWHERE s.enabled = TRUE\n  AND s.source_type IN ('brave_search', 'hacker_news', 'rss', 'public_api')\n  AND (s.last_successful_fetch IS NULL OR s.last_successful_fetch < NOW() - ((3600.0 / GREATEST(s.rate_limit, 1)) || ' seconds')::interval)\nORDER BY s.priority DESC;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "238f0946-9e62-5ca4-ba75-0e333fe976e5",
+      "name": "Expand Fetch Tasks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        340
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const tasks = [];\nfor (const item of $input.all()) {\n  const s = item.json;\n  if (!s || !s.source_id) continue;\n  const cfg = s.configuration_json || {};\n  const excluded = Array.isArray(s.excluded_keywords) ? s.excluded_keywords : [];\n  // Default 1 page (cap 2) to keep Brave Search & HN quotas controlled on a single VPS\n  const maxPages = Math.min(2, Math.max(1, Number(cfg.max_pages || 1)));\n  if (s.source_type === 'brave_search') {\n    const queries = Array.isArray(s.active_queries) ? s.active_queries.slice(0, cfg.max_queries_per_run || 8) : [];\n    for (const q of queries) {\n      for (let page = 0; page < maxPages; page++) {\n        tasks.push({ json: { ...s, search_query: q.query, default_topic: q.topic, freshness: cfg.freshness || 'pd', count: cfg.count || 10, page_offset: page, excluded_keywords: excluded, _started_ms: Date.now() } });\n      }\n    }\n  } else if (s.source_type === 'hacker_news') {\n    for (let page = 0; page < maxPages; page++) {\n      tasks.push({ json: { ...s, default_topic: cfg.default_topic || 'Artificial intelligence', page_offset: page, excluded_keywords: excluded, _started_ms: Date.now() } });\n    }\n  } else {\n    tasks.push({ json: { ...s, default_topic: cfg.default_topic || 'Artificial intelligence', page_offset: 0, excluded_keywords: excluded, _started_ms: Date.now() } });\n  }\n}\nreturn tasks;"
+      }
+    },
+    {
+      "id": "761ecbaa-e11d-56e0-8a33-7c0176e096bf",
+      "name": "Loop Sources (Rate-Limited)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        760,
+        340
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "2e0d0b32-e524-5b57-b4ca-ee5065e49c71",
+      "name": "Route by Source Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1020,
+        420
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "71df8a84-3a09-5bbe-83cb-06141980dca1",
+                    "leftValue": "={{ $json.source_type }}",
+                    "rightValue": "brave_search",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "brave_search"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "439d3260-a347-54c7-b7bb-06cef2fe0dc9",
+                    "leftValue": "={{ $json.source_type }}",
+                    "rightValue": "hacker_news",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "hacker_news"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "ba4483fd-cd22-523a-aaad-27324dff257a",
+                    "leftValue": "={{ $json.source_type }}",
+                    "rightValue": "rss",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "rss"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "e94f84dd-8fb7-5278-b8a1-225978182915",
+                    "leftValue": "={{ $json.source_type }}",
+                    "rightValue": "public_api",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "public_api"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      }
+    },
+    {
+      "id": "6a9565a9-bb5e-5558-80d1-c41fb73999c5",
+      "name": "Fetch Brave Search API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1300,
+        140
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.search.brave.com/res/v1/web/search",
+        "options": {
+          "timeout": 25000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.search_query }}"
+            },
+            {
+              "name": "count",
+              "value": "={{ String($json.count || 10) }}"
+            },
+            {
+              "name": "freshness",
+              "value": "={{ $json.freshness || 'pd' }}"
+            },
+            {
+              "name": "search_lang",
+              "value": "en"
+            },
+            {
+              "name": "text_decorations",
+              "value": "false"
+            },
+            {
+              "name": "extra_snippets",
+              "value": "true"
+            },
+            {
+              "name": "offset",
+              "value": "={{ String($json.page_offset || 0) }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CRED_BRAVE_API",
+          "name": "Brave Search API Header Auth"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "8877d9ae-23fb-5253-a5af-8474bf67104c",
+      "name": "Fetch Hacker News Algolia",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1300,
+        320
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.endpoint }}",
+        "options": {
+          "timeout": 20000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "tags",
+              "value": "story"
+            },
+            {
+              "name": "numericFilters",
+              "value": "={{ $json.configuration_json?.numericFilters || 'points>40' }}"
+            },
+            {
+              "name": "hitsPerPage",
+              "value": "={{ String($json.configuration_json?.hitsPerPage || 30) }}"
+            },
+            {
+              "name": "page",
+              "value": "={{ String($json.page_offset || 0) }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "7c678fcb-356c-54e0-90e5-334a382c6837",
+      "name": "Fetch RSS Feed",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        1300,
+        500
+      ],
+      "parameters": {
+        "url": "={{ $json.endpoint }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "ed9ee163-0d5c-5200-8903-5dfe28dc4dfb",
+      "name": "Fetch Public JSON API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1300,
+        680
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.endpoint }}",
+        "options": {
+          "timeout": 25000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "b7509f43-072b-518d-8238-719f285f0b5e",
+      "name": "Unpack Brave Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const src = $('Loop Sources (Rate-Limited)').first().json;\nconst body = $input.first()?.json || {};\nconst results = Array.isArray(body?.web?.results) ? body.web.results : [];\nreturn [{ json: { source: src, records: results.map(r => ({\n  title: r.title || '', original_url: r.url || '', description: r.description || '',\n  content: [r.description || '', ...(Array.isArray(r.extra_snippets) ? r.extra_snippets : [])].join('\\n'),\n  author: r.meta_url?.hostname || null, published_at: r.page_age || null,\n  topic: src.default_topic, raw_meta: { age: r.age, search_query: src.search_query }\n})) } }];"
+      }
+    },
+    {
+      "id": "6f0a1221-b286-58bc-99f9-f0f2e40bf6af",
+      "name": "Unpack HN Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const src = $('Loop Sources (Rate-Limited)').first().json;\nconst hits = Array.isArray($input.first()?.json?.hits) ? $input.first().json.hits : [];\nreturn [{ json: { source: src, records: hits.map(h => ({\n  title: h.title || '', original_url: h.url || ('https://news.ycombinator.com/item?id=' + h.objectID),\n  description: 'HN points: ' + (h.points || 0) + ', comments: ' + (h.num_comments || 0),\n  content: h.story_text || '', author: h.author || null, published_at: h.created_at || null,\n  topic: src.default_topic, raw_meta: { hn_id: h.objectID, points: h.points, comments: h.num_comments }\n})) } }];"
+      }
+    },
+    {
+      "id": "2a1c1669-2c63-59c5-9c42-8d11151c70ba",
+      "name": "Unpack RSS Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        500
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const src = $('Loop Sources (Rate-Limited)').first().json;\nconst items = $input.all().map(i => i.json).filter(i => i && (i.link || i.title));\nreturn [{ json: { source: src, records: items.slice(0, 25).map(r => ({\n  title: r.title || '', original_url: r.link || r.guid || '',\n  description: (r.contentSnippet || r.summary || '').slice(0, 1200),\n  content: (r.content || r['content:encoded'] || r.contentSnippet || '').slice(0, 12000),\n  author: r.creator || r.author || null, published_at: r.isoDate || r.pubDate || null,\n  topic: src.default_topic, raw_meta: { categories: r.categories || [] }\n})) } }];"
+      }
+    },
+    {
+      "id": "021d3944-d7e2-52b4-af22-72c87423302d",
+      "name": "Unpack Public API Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        680
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const src = $('Loop Sources (Rate-Limited)').first().json;\nconst raw = $input.all().map(i => i.json);\nconst list = Array.isArray(raw[0]?.items) ? raw[0].items : raw;\nreturn [{ json: { source: src, records: list.slice(0, src.configuration_json?.limit || 20).map(p => ({\n  title: p.title || p.paper?.title || '',\n  original_url: p.url || (p.paper?.id ? 'https://huggingface.co/papers/' + p.paper.id : ''),\n  description: (p.summary || p.paper?.summary || '').slice(0, 1500),\n  content: (p.paper?.summary || p.summary || '').slice(0, 12000),\n  author: Array.isArray(p.paper?.authors) ? p.paper.authors.map(a => a.name).slice(0, 5).join(', ') : null,\n  published_at: p.publishedAt || p.paper?.publishedAt || null,\n  topic: src.default_topic, raw_meta: { upvotes: p.paper?.upvotes || 0 }\n})) } }];"
+      }
+    },
+    {
+      "id": "dfc84b36-be66-59a2-9726-33f4097b4b4a",
+      "name": "Log Source Fetch Error Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        880
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const src = $('Loop Sources (Rate-Limited)').first().json;\nconst err = $input.first()?.json || {};\nconst msg = String(err.message || err.error?.message || 'Source fetch failed').slice(0, 900);\nconst hdrs = err.response?.headers || err.headers || {};\nconst raRaw = hdrs['retry-after'] || hdrs['Retry-After'] || null;\nconst retryAfterSec = raRaw && !Number.isNaN(Number(raRaw)) ? Math.min(3600, Math.max(5, Number(raRaw))) : null;\nconst is429 = Number(err.statusCode || err.httpCode || 0) === 429 || msg.includes('429') || msg.toLowerCase().includes('rate');\nreturn [{ json: {\n  source_id: src.source_id,\n  status: is429 ? 'rate_limited' : 'failed',\n  http_status: Number(err.statusCode || err.httpCode || 0) || null,\n  duration_ms: Math.max(1, Date.now() - (src._started_ms || Date.now())),\n  error_message: retryAfterSec ? `${msg} (Retry-After: ${retryAfterSec}s)`.slice(0, 900) : msg,\n  retry_after_sec: retryAfterSec || (is429 ? 60 : 0)\n} }];"
+      }
+    },
+    {
+      "id": "7106782a-ff52-5a07-94d8-bc1bc704ca82",
+      "name": "Record Source Failure",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1820,
+        880
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH log_ins AS (\n  INSERT INTO source_fetch_logs (source_id, status, completed_at, http_status, duration_ms, error_message)\n  VALUES ($1::uuid, $2, NOW(), $3::int, $4::int, $5)\n  RETURNING fetch_log_id\n)\nUPDATE sources\nSET last_error = $5, consecutive_failures = consecutive_failures + 1, updated_at = NOW()\nWHERE source_id = $1::uuid\nRETURNING source_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.source_id, $json.status, $json.http_status, $json.duration_ms, $json.error_message] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "88d36879-d8b4-5ca3-accf-1dc920fe1e09",
+      "name": "Prepare Normalizer Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1840,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const data = $input.first().json;\nconst src = data.source;\nconst excluded = (src.excluded_keywords || []).map(k => String(k).toLowerCase());\nconst filtered = (data.records || []).filter(r => {\n  if (!r.original_url || !r.title) return false;\n  const hay = (r.title + ' ' + r.description).toLowerCase();\n  return !excluded.some(kw => kw && hay.includes(kw));\n});\nreturn [{ json: {\n  source_id: src.source_id, source_name: src.source_name, source_tier: src.source_tier,\n  duration_ms: Math.max(1, Date.now() - (src._started_ms || Date.now())),\n  records_fetched: filtered.length,\n  records: filtered\n} }];"
+      }
+    },
+    {
+      "id": "bb44153c-cad5-545e-b0fb-5415aff05a6d",
+      "name": "Record Source Success",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2080,
+        420
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH log_ins AS (\n  INSERT INTO source_fetch_logs (source_id, status, completed_at, records_fetched, duration_ms)\n  VALUES ($1::uuid, 'success', NOW(), $2::int, $3::int)\n  RETURNING fetch_log_id\n)\nUPDATE sources\nSET last_successful_fetch = NOW(), last_error = NULL, consecutive_failures = 0, updated_at = NOW()\nWHERE source_id = $1::uuid\nRETURNING source_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.source_id, $json.records_fetched, $json.duration_ms] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "d9ae528e-4983-5a1f-889f-3062af386a69",
+      "name": "Split Records for Normalizer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2320,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const batch = $('Prepare Normalizer Batch').first().json;\nif (!batch.records || batch.records.length === 0) return [{ json: { _skip: true } }];\nreturn batch.records.map(r => ({\n  json: {\n    _skip: false,\n    source_id: batch.source_id,\n    source_name: batch.source_name,\n    source_tier: batch.source_tier,\n    ...r\n  }\n}));"
+      }
+    },
+    {
+      "id": "e399257d-80c8-5c94-ab6a-dde9de4bce58",
+      "name": "Has Records?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2560,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0cfff358-c49a-5538-af3a-db4e5d280f7f",
+              "leftValue": "={{ !$json._skip }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8c16ca51-0ef6-5933-ba94-c08e5f38d320",
+      "name": "Call 02 Source Normalizer",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2820,
+        360
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_02",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "742049dc-0447-5e5f-9214-93e544d256a8",
+      "name": "Rate Limit Cooldown (2s)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3080,
+        520
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 3,
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "82736cd2-85a3-5823-afd2-af6dc2eb50f1",
+      "name": "Collection Cycle Complete",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1020,
+        140
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Every 6 Hours Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Enabled Sources & Queries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Collection Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Enabled Sources & Queries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Enabled Sources & Queries": {
+      "main": [
+        [
+          {
+            "node": "Expand Fetch Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expand Fetch Tasks": {
+      "main": [
+        [
+          {
+            "node": "Loop Sources (Rate-Limited)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Sources (Rate-Limited)": {
+      "main": [
+        [
+          {
+            "node": "Collection Cycle Complete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Route by Source Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Source Type": {
+      "main": [
+        [
+          {
+            "node": "Fetch Brave Search API",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Hacker News Algolia",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch RSS Feed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Public JSON API",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rate Limit Cooldown (2s)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Brave Search API": {
+      "main": [
+        [
+          {
+            "node": "Unpack Brave Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Source Fetch Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Hacker News Algolia": {
+      "main": [
+        [
+          {
+            "node": "Unpack HN Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Source Fetch Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch RSS Feed": {
+      "main": [
+        [
+          {
+            "node": "Unpack RSS Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Source Fetch Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Public JSON API": {
+      "main": [
+        [
+          {
+            "node": "Unpack Public API Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Source Fetch Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unpack Brave Results": {
+      "main": [
+        [
+          {
+            "node": "Prepare Normalizer Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unpack HN Results": {
+      "main": [
+        [
+          {
+            "node": "Prepare Normalizer Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unpack RSS Results": {
+      "main": [
+        [
+          {
+            "node": "Prepare Normalizer Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unpack Public API Results": {
+      "main": [
+        [
+          {
+            "node": "Prepare Normalizer Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Normalizer Batch": {
+      "main": [
+        [
+          {
+            "node": "Record Source Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Source Success": {
+      "main": [
+        [
+          {
+            "node": "Split Records for Normalizer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Split Records for Normalizer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Records for Normalizer": {
+      "main": [
+        [
+          {
+            "node": "Has Records?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Records?": {
+      "main": [
+        [
+          {
+            "node": "Call 02 Source Normalizer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rate Limit Cooldown (2s)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call 02 Source Normalizer": {
+      "main": [
+        [
+          {
+            "node": "Rate Limit Cooldown (2s)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rate Limit Cooldown (2s)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Source Fetch Error Payload": {
+      "main": [
+        [
+          {
+            "node": "Record Source Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Source Failure": {
+      "main": [
+        [
+          {
+            "node": "Rate Limit Cooldown (2s)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rate Limit Cooldown (2s)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rate Limit Cooldown (2s)": {
+      "main": [
+        [
+          {
+            "node": "Loop Sources (Rate-Limited)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 600
+  },
+  "versionId": "895f3ddf-2cd6-519e-825f-72d4872f7913",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Collection"
+    }
+  ]
+}

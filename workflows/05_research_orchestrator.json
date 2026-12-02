@@ -1,0 +1,1061 @@
+{
+  "name": "05 - Research Orchestrator",
+  "nodes": [
+    {
+      "id": "23ea97c1-7ec5-57dc-a232-d3d3af82d24e",
+      "name": "Every 30 Minutes Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        240
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "f660acec-062b-5637-92ff-ce951b9ccc93",
+      "name": "Manual Research Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        420
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "0af58e62-5c3b-55c4-bb96-a0062ee6e663",
+      "name": "Admin Manual Job Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        600
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "c79dab42-f446-58c8-89bc-06c70444ddeb",
+      "name": "Claim Pending Research Jobs (Lease)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        280,
+        400
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH lim AS (\n  SELECT COALESCE((config_value->>'max_research_jobs_per_run')::int, 3) AS max_jobs,\n         COALESCE((config_value->>'job_lease_minutes')::int, 30) AS lease_mins,\n         COALESCE((config_value->>'max_daily_llm_cost_usd')::numeric, 2.00) AS max_daily_cost\n  FROM configuration WHERE config_key = 'operational_limits'\n),\nbudget AS (\n  SELECT COALESCE(SUM(estimated_cost_usd), 0) < (SELECT max_daily_cost FROM lim) AS under_budget\n  FROM agent_runs\n  WHERE created_at >= NOW() - INTERVAL '24 hours'\n),\npicked AS (\n  SELECT j.job_id FROM research_jobs j\n  WHERE j.status IN ('pending', 'retry_scheduled')\n    AND j.next_attempt_at <= NOW()\n    AND j.attempt_count < j.max_attempts\n    AND (SELECT under_budget FROM budget) = TRUE\n  ORDER BY j.priority DESC, j.created_at ASC\n  LIMIT (SELECT max_jobs FROM lim)\n  FOR UPDATE SKIP LOCKED\n),\nclaimed AS (\n  UPDATE research_jobs j\n  SET status = 'processing',\n      worker_id = 'n8n-exec-' || COALESCE($1, 'manual'),\n      locked_until = NOW() + ((SELECT lease_mins FROM lim) || ' minutes')::interval,\n      attempt_count = j.attempt_count + 1,\n      started_at = COALESCE(j.started_at, NOW()),\n      updated_at = NOW()\n  FROM picked p WHERE j.job_id = p.job_id\n  RETURNING j.job_id, j.article_id, j.event_id, j.priority, j.research_depth, j.attempt_count, j.max_attempts\n)\nSELECT c.*, a.title, a.canonical_url, a.source_name, a.source_tier, a.topic, a.subtopic,\n       a.description, left(coalesce(a.content, ''), 10000) AS content, a.published_at, a.triage_scores_json,\n       (SELECT config_value FROM configuration WHERE config_key = 'llm_pricing_usd_per_1m') AS llm_pricing\nFROM claimed c\nJOIN articles a ON a.id = c.article_id;",
+        "options": {
+          "queryReplacement": "={{ [$execution.id || 'manual'] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "df61a413-9337-5fb1-81bb-7a0ca888f852",
+      "name": "Jobs Claimed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        540,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a997d7ed-c485-5cd6-80c7-19f2d87c6393",
+              "leftValue": "={{ Boolean($json.job_id) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "662a82f6-8f0e-5a17-af4e-a1ee10515dec",
+      "name": "Loop Claimed Jobs",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        780,
+        320
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "407d7718-630c-5212-874f-54da26bafc6c",
+      "name": "1. Call 13 Historical Memory",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1040,
+        380
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_13",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "92c9a925-6b81-5e51-ad1b-9fbc5e8f8dc1",
+      "name": "Attach Memory to Dossier",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const job = $('Loop Claimed Jobs').first().json;\nconst mem = $input.first()?.json || {};\nreturn [{ json: { ...job, historical_memory: mem.historical_memory || mem } }];"
+      }
+    },
+    {
+      "id": "eb39e198-b6ed-552a-95c7-4c909f8492b5",
+      "name": "2. Call 06 Source Discovery",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1520,
+        380
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_06",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "b315da42-8494-526a-bc52-b6a0fcbd0f5e",
+      "name": "Attach Sources to Dossier",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const prev = $('Attach Memory to Dossier').first().json;\nconst disc = $input.first()?.json || {};\nreturn [{ json: { ...prev, discovered_sources: disc.discovered_sources || [] } }];"
+      }
+    },
+    {
+      "id": "78854107-b7f7-5889-bcf4-521d6eb193d4",
+      "name": "3. Call 07 Research Analyst",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2000,
+        380
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_07",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "157204e8-4698-5a0b-bf5a-a0724d3261e2",
+      "name": "Attach Analyst Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const prev = $('Attach Sources to Dossier').first().json;\nconst out = $input.first()?.json || {};\nconst ok = out.agent_ok !== false && Boolean(out.agent_output || out.what_happened);\nreturn [{ json: {\n  ...prev,\n  research_analysis_ok: ok,\n  research_analysis: out.agent_output || out,\n  _last_retry_after_sec: Number(out.retry_after_sec || 0),\n  _early_error: ok ? null : String(out.error || 'Agent 1 (Research Analyst) failed')\n} }];"
+      }
+    },
+    {
+      "id": "0ed28284-afbb-52bf-a9e5-258fce3ea12f",
+      "name": "4. Call 08 Fact Verification",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2480,
+        380
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_08",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "879e7f3e-3add-5e55-96aa-7dc55d3085d4",
+      "name": "Attach Verification Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2720,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const prev = $('Attach Analyst Output').first().json;\nconst out = $input.first()?.json || {};\nconst ok = out.agent_ok !== false && Boolean(out.agent_output || out.overall_verification_status);\nreturn [{ json: {\n  ...prev,\n  fact_verification_ok: ok,\n  fact_verification: out.agent_output || out,\n  _last_retry_after_sec: Math.max(Number(prev._last_retry_after_sec || 0), Number(out.retry_after_sec || 0))\n} }];"
+      }
+    },
+    {
+      "id": "89bbb932-07c1-568a-a4b7-bc001f86fa93",
+      "name": "5. Call 09 Technical Analyst",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2960,
+        380
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_09",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "3978140b-87dd-56de-b292-b66753044486",
+      "name": "Attach Technical Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3200,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const prev = $('Attach Verification Output').first().json;\nconst out = $input.first()?.json || {};\nreturn [{ json: { ...prev, technical_analysis: out.agent_output || out } }];"
+      }
+    },
+    {
+      "id": "37f44805-c872-5bcc-b3b6-5fb742b253b2",
+      "name": "6. Call 10 Business Strategist",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        3440,
+        380
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_10",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "3e74f9d4-1025-5dd1-8c25-b3cfd287f50f",
+      "name": "Attach Business Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3680,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const prev = $('Attach Technical Output').first().json;\nconst out = $input.first()?.json || {};\nreturn [{ json: { ...prev, business_strategy: out.agent_output || out } }];"
+      }
+    },
+    {
+      "id": "b8c1f5d6-b66b-561f-a85f-6b8fe0b08219",
+      "name": "7. Call 11 Opportunity Discovery",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        3920,
+        380
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_11",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "15bbf555-1468-51f9-b08b-a043dacd1907",
+      "name": "Attach Opportunities Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4160,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const prev = $('Attach Business Output').first().json;\nconst out = $input.first()?.json || {};\nreturn [{ json: { ...prev, opportunity_discovery: out.agent_output || out } }];"
+      }
+    },
+    {
+      "id": "6b08c928-5088-5ca5-8b21-c61269146b21",
+      "name": "8. Call 14 Red-Team & Synthesis",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        4400,
+        380
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_14",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "5fef27b7-fe0f-511b-9cec-dbd74306f3b0",
+      "name": "Evaluate Pipeline Outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4640,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const safeAll = (n) => { try { return $(n).all(); } catch { return []; } };\nconst job = $('Loop Claimed Jobs').first().json;\nconst inp = $input.first()?.json || {};\nconst a1 = safeAll('Attach Analyst Output')[0]?.json || {};\nconst fv = safeAll('Attach Verification Output')[0]?.json || {};\nconst synthOk = Boolean(inp.synthesis_ok || inp.result_id);\nconst coreOk = a1.research_analysis_ok !== false && fv.fact_verification_ok !== false;\nconst ok = synthOk && coreOk;\nconst retryAfterSec = Math.max(\n  Number(inp.retry_after_sec || 0),\n  Number(a1._last_retry_after_sec || 0),\n  Number(fv._last_retry_after_sec || 0)\n);\nconst errMsg = ok ? null : String(\n  a1._early_error || inp.error || (!coreOk ? 'Core research/verification agent failed' : 'Synthesis failed or incomplete')\n).slice(0, 900);\nreturn [{ json: {\n  ok,\n  job_id: job.job_id,\n  article_id: job.article_id,\n  attempt_count: job.attempt_count,\n  max_attempts: job.max_attempts,\n  retry_after_sec: retryAfterSec,\n  error_msg: errMsg\n} }];"
+      }
+    },
+    {
+      "id": "170d4db6-d930-56a4-bbe8-a87174990118",
+      "name": "Research Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4880,
+        380
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "83015667-7857-5671-8ca0-9d104e8de3b6",
+              "leftValue": "={{ $json.ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "505d87b5-72d5-53b3-aa47-6dd19b666bd2",
+      "name": "Mark Job & Article Completed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5140,
+        280
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH j AS (\n  UPDATE research_jobs\n  SET status = 'completed', locked_until = NULL, completed_at = NOW(), last_error = NULL, updated_at = NOW()\n  WHERE job_id = $1::uuid\n)\nUPDATE articles SET status = 'researched', updated_at = NOW() WHERE id = $2::uuid\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$json.job_id, $json.article_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "3acf02b7-1f6e-5626-aab2-266a2dc78846",
+      "name": "Schedule Backoff Retry or Dead-Letter",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5140,
+        500
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE research_jobs\nSET status = CASE WHEN attempt_count >= max_attempts THEN 'dead_letter' ELSE 'retry_scheduled' END,\n    locked_until = NULL,\n    last_error = $2,\n    error_category = CASE WHEN COALESCE($3::int, 0) > 0 THEN 'rate_limit' ELSE 'pipeline_error' END,\n    next_attempt_at = NOW() + (GREATEST(COALESCE($3::int, 0), (POWER(3, attempt_count) * 300)::int) || ' seconds')::interval,\n    updated_at = NOW()\nWHERE job_id = $1::uuid\nRETURNING job_id, status;",
+        "options": {
+          "queryReplacement": "={{ [$json.job_id, $json.error_msg, $json.retry_after_sec || 0] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "07dcc114-9174-55fa-97d9-35752a201e10",
+      "name": "Orchestrator Run Complete",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        140
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "71e8eec3-6961-54c9-b698-49f1c239a4f9",
+      "name": "Renew Job Lease",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        920,
+        380
+      ],
+      "alwaysOutputData": true,
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE research_jobs SET locked_until = NOW() + INTERVAL '30 minutes', updated_at = NOW() WHERE job_id = $1::uuid RETURNING job_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.job_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "4b1d0365-5d0d-51cf-87e0-6e95b4cdae20",
+      "name": "Pass Active Job Dossier",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return [{ json: $('Loop Claimed Jobs').first().json }];"
+      }
+    },
+    {
+      "id": "4a0ead51-7ff4-5a93-a1d8-5345c464f501",
+      "name": "Agent 1 Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2360,
+        380
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "16b61d82-ab9d-5e88-bd9e-7dac6b5011a9",
+              "leftValue": "={{ $json.research_analysis_ok !== false }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Every 30 Minutes Trigger": {
+      "main": [
+        [
+          {
+            "node": "Claim Pending Research Jobs (Lease)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Research Trigger": {
+      "main": [
+        [
+          {
+            "node": "Claim Pending Research Jobs (Lease)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Admin Manual Job Trigger": {
+      "main": [
+        [
+          {
+            "node": "Claim Pending Research Jobs (Lease)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Pending Research Jobs (Lease)": {
+      "main": [
+        [
+          {
+            "node": "Jobs Claimed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jobs Claimed?": {
+      "main": [
+        [
+          {
+            "node": "Loop Claimed Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Orchestrator Run Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Claimed Jobs": {
+      "main": [
+        [
+          {
+            "node": "Orchestrator Run Complete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Renew Job Lease",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "1. Call 13 Historical Memory": {
+      "main": [
+        [
+          {
+            "node": "Attach Memory to Dossier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Attach Memory to Dossier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Memory to Dossier": {
+      "main": [
+        [
+          {
+            "node": "2. Call 06 Source Discovery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. Call 06 Source Discovery": {
+      "main": [
+        [
+          {
+            "node": "Attach Sources to Dossier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Attach Sources to Dossier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Sources to Dossier": {
+      "main": [
+        [
+          {
+            "node": "3. Call 07 Research Analyst",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Call 07 Research Analyst": {
+      "main": [
+        [
+          {
+            "node": "Attach Analyst Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Attach Analyst Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Analyst Output": {
+      "main": [
+        [
+          {
+            "node": "Agent 1 Succeeded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Call 08 Fact Verification": {
+      "main": [
+        [
+          {
+            "node": "Attach Verification Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Attach Verification Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Verification Output": {
+      "main": [
+        [
+          {
+            "node": "5. Call 09 Technical Analyst",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. Call 09 Technical Analyst": {
+      "main": [
+        [
+          {
+            "node": "Attach Technical Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Attach Technical Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Technical Output": {
+      "main": [
+        [
+          {
+            "node": "6. Call 10 Business Strategist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6. Call 10 Business Strategist": {
+      "main": [
+        [
+          {
+            "node": "Attach Business Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Attach Business Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Business Output": {
+      "main": [
+        [
+          {
+            "node": "7. Call 11 Opportunity Discovery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "7. Call 11 Opportunity Discovery": {
+      "main": [
+        [
+          {
+            "node": "Attach Opportunities Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Attach Opportunities Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Opportunities Output": {
+      "main": [
+        [
+          {
+            "node": "8. Call 14 Red-Team & Synthesis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "8. Call 14 Red-Team & Synthesis": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Pipeline Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Evaluate Pipeline Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Pipeline Outcome": {
+      "main": [
+        [
+          {
+            "node": "Research Succeeded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Research Succeeded?": {
+      "main": [
+        [
+          {
+            "node": "Mark Job & Article Completed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Schedule Backoff Retry or Dead-Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Job & Article Completed": {
+      "main": [
+        [
+          {
+            "node": "Loop Claimed Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Claimed Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Backoff Retry or Dead-Letter": {
+      "main": [
+        [
+          {
+            "node": "Loop Claimed Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Claimed Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Renew Job Lease": {
+      "main": [
+        [
+          {
+            "node": "Pass Active Job Dossier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pass Active Job Dossier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pass Active Job Dossier": {
+      "main": [
+        [
+          {
+            "node": "1. Call 13 Historical Memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent 1 Succeeded?": {
+      "main": [
+        [
+          {
+            "node": "4. Call 08 Fact Verification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Evaluate Pipeline Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 1800
+  },
+  "versionId": "34503e09-1842-56ac-951f-9b3decbf5474",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Orchestration"
+    }
+  ]
+}

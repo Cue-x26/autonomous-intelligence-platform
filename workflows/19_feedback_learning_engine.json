@@ -1,0 +1,273 @@
+{
+  "name": "19 - Feedback & Bounded Adaptive Learning Engine",
+  "nodes": [
+    {
+      "id": "e0ccbabd-f108-5372-a3b6-427c978b6cb0",
+      "name": "Feedback Webhook (Auth)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        240
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "aip-feedback",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CRED_ADMIN_WEBHOOK_AUTH",
+          "name": "Admin Webhook Header Auth"
+        }
+      },
+      "webhookId": "5928c8a1-a86f-58e4-b4b1-1de6dafd3ced"
+    },
+    {
+      "id": "9a5266fa-b86e-5536-93f5-ef2ab69c83b5",
+      "name": "Weekly Bounded Weight Tuning (Sun 03:00 IST)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        560
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 3 * * 0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "45b9ade7-0f78-5cf1-bacb-daaafe674729",
+      "name": "Validate Feedback Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const body = $input.first()?.json?.body || $input.first()?.json || {};\nconst validTargets = new Set(['article','event','research_result','opportunity','trend','report']);\nconst validLabels = new Set(['useful','not_useful','interesting','irrelevant','needs_more_research','incorrect','already_known']);\nconst uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;\nif (!validTargets.has(body.target_type) || !validLabels.has(body.feedback_label) || !uuidRe.test(String(body.target_id || ''))) {\n  return [{ json: { valid: false, http_status: 400, body: { ok: false, error: 'Invalid target_type, target_id (UUID), or feedback_label' } } }];\n}\nreturn [{ json: {\n  valid: true,\n  target_type: body.target_type,\n  target_id: body.target_id,\n  feedback_label: body.feedback_label,\n  comment: String(body.comment || '').slice(0, 1000)\n} }];"
+      }
+    },
+    {
+      "id": "86272d54-efdf-5488-8961-7c456e5491ee",
+      "name": "Feedback Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        540,
+        240
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "39454e5f-e848-5ad4-aa08-cfa170abe50c",
+              "leftValue": "={{ $json.valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "27b98d56-648a-5f31-b9ea-b7e078252ffe",
+      "name": "Persist Feedback & Optional Re-Research",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        820,
+        180
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins AS (\n  INSERT INTO user_feedback (target_type, target_id, feedback_label, comment)\n  VALUES ($1, $2::uuid, $3, NULLIF($4, ''))\n  RETURNING feedback_id, target_type, target_id, feedback_label\n),\nresolved_target AS (\n  SELECT\n    CASE WHEN $1 = 'article' THEN $2::uuid\n         WHEN $1 = 'research_result' THEN (SELECT rr.article_id FROM research_results rr WHERE rr.result_id = $2::uuid LIMIT 1)\n         ELSE NULL END AS target_article_id,\n    CASE WHEN $1 = 'event' THEN $2::uuid\n         WHEN $1 = 'research_result' THEN (SELECT rr.event_id FROM research_results rr WHERE rr.result_id = $2::uuid LIMIT 1)\n         ELSE NULL END AS target_event_id\n),\nrequeue AS (\n  UPDATE research_jobs j\n  SET status = 'pending',\n      attempt_count = 0,\n      locked_until = NULL,\n      research_depth = 'deep',\n      priority = LEAST(100, j.priority + 15),\n      next_attempt_at = NOW(),\n      updated_at = NOW()\n  FROM resolved_target rt\n  WHERE $3 = 'needs_more_research'\n    AND (\n      (rt.target_article_id IS NOT NULL AND j.article_id = rt.target_article_id)\n      OR (rt.target_event_id IS NOT NULL AND j.event_id = rt.target_event_id)\n    )\n)\nSELECT feedback_id, TRUE AS ok, 200 AS http_status FROM ins;",
+        "options": {
+          "queryReplacement": "={{ [$json.target_type, $json.target_id, $json.feedback_label, $json.comment] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "db5f0094-af8f-5721-a42b-605bbeea213e",
+      "name": "Respond Feedback Status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        240
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.body || $json) }}",
+        "options": {
+          "responseCode": "={{ $json.http_status || 200 }}"
+        }
+      }
+    },
+    {
+      "id": "40484c7b-d567-5aba-a5b7-eaeca58b41c7",
+      "name": "Apply Bounded Topic Weight Adjustments",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        280,
+        560
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH bounds AS (\n  SELECT COALESCE((config_value->>'max_weight_delta_per_cycle')::numeric, 0.05) AS max_delta,\n         COALESCE((config_value->>'min_feedback_samples')::int, 5) AS min_samples,\n         COALESCE((config_value->>'min_weight')::numeric, 0.25) AS min_w,\n         COALESCE((config_value->>'max_weight')::numeric, 3.00) AS max_w\n  FROM configuration WHERE config_key = 'feedback_learning_bounds'\n),\nresolved_fb AS (\n  SELECT uf.feedback_id, uf.feedback_label,\n         COALESCE(\n           a_direct.topic,\n           a_res.topic,\n           ie.topic\n         ) AS topic\n  FROM user_feedback uf\n  LEFT JOIN articles a_direct ON (uf.target_type = 'article' AND a_direct.id = uf.target_id)\n  LEFT JOIN research_results rr ON (uf.target_type = 'research_result' AND rr.result_id = uf.target_id)\n  LEFT JOIN articles a_res ON (a_res.id = rr.article_id)\n  LEFT JOIN intelligence_events ie ON (uf.target_type = 'event' AND ie.event_id = uf.target_id)\n  WHERE uf.applied_to_learning = FALSE\n    AND COALESCE(a_direct.topic, a_res.topic, ie.topic) IS NOT NULL\n),\nagg AS (\n  SELECT topic,\n         COUNT(*) AS total_votes,\n         array_agg(feedback_id) AS consumed_ids,\n         SUM(CASE WHEN feedback_label IN ('useful','interesting','needs_more_research') THEN 1\n                  WHEN feedback_label IN ('not_useful','irrelevant','incorrect') THEN -1 ELSE 0 END) AS net_score\n  FROM resolved_fb\n  GROUP BY topic\n  HAVING COUNT(*) >= (SELECT min_samples FROM bounds)\n),\ncalc AS (\n  SELECT rt.topic_id, rt.name, rt.priority_weight AS old_weight,\n         LEAST((SELECT max_w FROM bounds), GREATEST((SELECT min_w FROM bounds),\n           ROUND(rt.priority_weight + GREATEST(-(SELECT max_delta FROM bounds), LEAST((SELECT max_delta FROM bounds), (agg.net_score::numeric / agg.total_votes) * 0.05)), 2)\n         )) AS new_weight,\n         agg.total_votes, agg.net_score, agg.consumed_ids\n  FROM agg\n  JOIN research_topics rt ON rt.name = agg.topic\n),\nupd AS (\n  UPDATE research_topics rt SET priority_weight = c.new_weight, updated_at = NOW()\n  FROM calc c WHERE rt.topic_id = c.topic_id AND c.new_weight <> c.old_weight\n  RETURNING rt.topic_id, rt.name, c.old_weight, c.new_weight, c.total_votes\n),\naud AS (\n  INSERT INTO audit_logs (actor, action, target_table, target_id, previous_value, new_value, approval_status, reason)\n  SELECT 'feedback_learning_engine', 'bounded_topic_weight_adjust', 'research_topics', u.topic_id::text,\n         jsonb_build_object('priority_weight', u.old_weight),\n         jsonb_build_object('priority_weight', u.new_weight),\n         'auto_applied',\n         'Bounded +/-5% adjustment from ' || u.total_votes || ' user feedback items'\n  FROM upd u\n),\nmark_used AS (\n  UPDATE user_feedback\n  SET applied_to_learning = TRUE\n  WHERE feedback_id IN (SELECT unnest(consumed_ids) FROM calc)\n)\nSELECT COUNT(*) AS topics_adjusted FROM upd;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "0a5b1d73-3c83-5a76-ad7f-dda39ef4e60d",
+      "name": "Weekly Learning Complete",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        580,
+        560
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Feedback Webhook (Auth)": {
+      "main": [
+        [
+          {
+            "node": "Validate Feedback Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Feedback Input": {
+      "main": [
+        [
+          {
+            "node": "Feedback Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Feedback Valid?": {
+      "main": [
+        [
+          {
+            "node": "Persist Feedback & Optional Re-Research",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Feedback Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Feedback & Optional Re-Research": {
+      "main": [
+        [
+          {
+            "node": "Respond Feedback Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly Bounded Weight Tuning (Sun 03:00 IST)": {
+      "main": [
+        [
+          {
+            "node": "Apply Bounded Topic Weight Adjustments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Bounded Topic Weight Adjustments": {
+      "main": [
+        [
+          {
+            "node": "Weekly Learning Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 300
+  },
+  "versionId": "bd6cbf64-c9a4-539d-8116-384d5ffacac6",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Governance"
+    }
+  ]
+}

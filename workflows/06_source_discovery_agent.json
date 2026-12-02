@@ -1,0 +1,456 @@
+{
+  "name": "06 - Source Discovery Agent (Agent 2)",
+  "nodes": [
+    {
+      "id": "e7b239d8-5269-5c65-a490-b19847088759",
+      "name": "Sub-workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "46926ef6-aef0-5ef0-bad6-e42f7d67d634",
+      "name": "Manual Test Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        480
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "2fb8a25f-56f1-59ed-8482-4a7b2db54c97",
+      "name": "Build Corroboration Queries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first()?.json || {};\nconst cleanTitle = String(item.title || '').replace(/[^\\w\\s.-]/g, ' ').trim().slice(0, 110);\nconst queries = [\n  cleanTitle + ' official announcement OR documentation OR github',\n  cleanTitle + ' analysis OR criticism OR benchmark'\n];\nreturn queries.map((q, idx) => ({ json: { job_id: item.job_id, canonical_url: item.canonical_url, q, query_idx: idx } }));"
+      }
+    },
+    {
+      "id": "f305f505-9dd6-5ca8-b342-38d1e3364ff1",
+      "name": "Search Brave for Corroboration",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        380
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.search.brave.com/res/v1/web/search",
+        "options": {
+          "timeout": 25000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.q }}"
+            },
+            {
+              "name": "count",
+              "value": "8"
+            },
+            {
+              "name": "freshness",
+              "value": "pm"
+            },
+            {
+              "name": "text_decorations",
+              "value": "false"
+            },
+            {
+              "name": "extra_snippets",
+              "value": "true"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CRED_BRAVE_API",
+          "name": "Brave Search API Header Auth"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "7fd36b7e-91ee-542b-82bd-452fe2da29fb",
+      "name": "Filter SSRF, Deduplicate Domains & Assign Tiers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        340
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const safeAll = (n) => { try { return $(n).all(); } catch { return []; } };\nconst orig = safeAll('Sub-workflow Trigger')[0]?.json || safeAll('Manual Test Trigger')[0]?.json || {};\nconst TIER1_HINTS = ['arxiv.org','github.com','openai.com','anthropic.com','deepmind.google','blog.google','aws.amazon.com','cloud.google.com','learn.microsoft.com','n8n.io','modelcontextprotocol.io','postgresql.org'];\nconst TIER2_HINTS = ['reuters.com','bloomberg.com','ft.com','wsj.com','arstechnica.com','theverge.com','techcrunch.com','wired.com','nature.com','science.org'];\nconst TIER4_HINTS = ['reddit.com','news.ycombinator.com','x.com','twitter.com','medium.com','substack.com'];\n\nfunction isSafePublicUrl(raw) {\n  try {\n    const u = new URL(raw);\n    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;\n    const h = u.hostname.toLowerCase().replace(/^\\[|\\]$/g, '');\n    if (!h || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return false;\n    if (/^(0|10|127)\\./.test(h) || /^192\\.168\\./.test(h) || /^169\\.254\\./.test(h) || h === '::1') return false;\n    const m = h.match(/^172\\.(\\d+)\\./);\n    if (m && Number(m[1]) >= 16 && Number(m[1]) <= 31) return false;\n    return true;\n  } catch { return false; }\n}\n\nfunction classifySource(domain, url) {\n  if (domain.includes('arxiv.org')) return { type: 'paper', tier: 1 };\n  if (domain.includes('github.com')) return { type: 'github', tier: 1 };\n  if (TIER1_HINTS.some(d => domain === d || domain.endsWith('.' + d)) || url.includes('/docs/')) return { type: 'primary', tier: 1 };\n  if (TIER2_HINTS.some(d => domain === d || domain.endsWith('.' + d))) return { type: 'independent_news', tier: 2 };\n  if (TIER4_HINTS.some(d => domain === d || domain.endsWith('.' + d))) return { type: 'community', tier: 4 };\n  return { type: 'specialist_blog', tier: 3 };\n}\n\nconst seenUrls = new Set();\nconst seenDomains = new Set();\nconst candidates = [];\n\nfor (const inp of $input.all()) {\n  const results = Array.isArray(inp.json?.web?.results) ? inp.json.web.results : [];\n  for (const r of results) {\n    if (!r.url || seenUrls.has(r.url) || !isSafePublicUrl(r.url)) continue;\n    seenUrls.add(r.url);\n    const domain = new URL(r.url).hostname.toLowerCase();\n    const cls = classifySource(domain, r.url);\n    const isIndependent = !seenDomains.has(domain);\n    seenDomains.add(domain);\n    candidates.push({\n      job_id: orig.job_id || null,\n      source_url: r.url,\n      canonical_domain: domain,\n      source_title: String(r.title || '').slice(0, 300),\n      source_type: cls.type,\n      source_tier: cls.tier,\n      is_independent: isIndependent,\n      snippet: [r.description || '', ...(Array.isArray(r.extra_snippets) ? r.extra_snippets : [])].join(' ').slice(0, 2500),\n      published_at: r.page_age || null\n    });\n  }\n}\n\ncandidates.sort((a, b) => a.source_tier - b.source_tier);\nconst top = candidates.slice(0, 6);\nif (top.length === 0) return [{ json: { _empty: true, job_id: orig.job_id || null } }];\nreturn top.map(c => ({ json: { _empty: false, ...c } }));"
+      }
+    },
+    {
+      "id": "f34ff14b-6be4-526e-b63d-db7816396256",
+      "name": "Has Candidates to Fetch?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1080,
+        340
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "945d6b54-1fa8-59bc-94a9-bf0ba8a85bda",
+              "leftValue": "={{ !$json._empty }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5afb00c7-995d-5e31-b083-5abaa52d2582",
+      "name": "Safe Fetch Source Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1560,
+        320
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.source_url }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "AIP-ResearchBot/1.0 (+https://n8n.io; respectful-research-fetcher)"
+            },
+            {
+              "name": "Accept",
+              "value": "text/html,application/json,text/plain;q=0.9"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 1,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "0026ee18-3de6-5042-b886-6b9901a607a5",
+      "name": "Extract Clean Text (Size-Capped)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1820,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const c = $('Loop Candidate URLs').first().json;\nconst f = $input.first()?.json || {};\nconst rawHtml = typeof f.data === 'string' ? f.data : (typeof f.body === 'string' ? f.body : '');\nconst stripped = rawHtml\n  .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n  .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/\\s+/g, ' ')\n  .trim()\n  .slice(0, 4000);\nconst excerpt = stripped.length > 200 ? stripped : (c.snippet || '');\nreturn [{ json: { ...c, excerpt: excerpt.slice(0, 3500) } }];"
+      }
+    },
+    {
+      "id": "ac987ad6-97ce-5ebd-ab43-f9fb5498e419",
+      "name": "Persist Discovered Evidence",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2080,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO research_evidence (job_id, source_url, canonical_domain, source_title, source_type, source_tier, is_independent, stance, excerpt, published_at)\nSELECT NULLIF($1, '')::uuid, $2, $3, $4, $5, $6::smallint, $7::boolean, 'contextual', $8, NULLIF($9, '')::timestamptz\nWHERE NULLIF($1, '') IS NOT NULL\nON CONFLICT (job_id, source_url) DO UPDATE SET excerpt = EXCLUDED.excerpt\nRETURNING evidence_id, source_url;",
+        "options": {
+          "queryReplacement": "={{ [$json.job_id || '', $json.source_url, $json.canonical_domain, $json.source_title, $json.source_type, $json.source_tier, $json.is_independent, $json.excerpt, $json.published_at || ''] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "b05a3de3-c792-55f9-8c77-bde239f2cfa2",
+      "name": "Aggregate Discovered Sources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const extracted = [];\nfor (let runIndex = 0; runIndex < 25; runIndex++) {\n  try {\n    const batch = $('Extract Clean Text (Size-Capped)').all(0, runIndex);\n    if (!batch || batch.length === 0) break;\n    for (const item of batch) {\n      if (item?.json?.source_url) extracted.push(item.json);\n    }\n  } catch {\n    break;\n  }\n}\nconst dedup = [];\nconst seen = new Set();\nfor (const s of extracted) {\n  if (!seen.has(s.source_url)) { seen.add(s.source_url); dedup.push(s); }\n}\nreturn [{ json: { discovered_sources: dedup, independent_domains: [...new Set(dedup.map(s => s.canonical_domain))].length } }];"
+      }
+    },
+    {
+      "id": "b5247a81-d4a1-5b36-8ea8-1cba2cc28666",
+      "name": "Return Empty Sources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        480
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return [{ json: { discovered_sources: [], independent_domains: 0 } }];"
+      }
+    },
+    {
+      "id": "f135aceb-8048-56af-9b11-59487b082534",
+      "name": "Loop Candidate URLs",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1300,
+        260
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Sub-workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Corroboration Queries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Corroboration Queries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Corroboration Queries": {
+      "main": [
+        [
+          {
+            "node": "Search Brave for Corroboration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Brave for Corroboration": {
+      "main": [
+        [
+          {
+            "node": "Filter SSRF, Deduplicate Domains & Assign Tiers",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Empty Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter SSRF, Deduplicate Domains & Assign Tiers": {
+      "main": [
+        [
+          {
+            "node": "Has Candidates to Fetch?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Candidates to Fetch?": {
+      "main": [
+        [
+          {
+            "node": "Loop Candidate URLs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Empty Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Safe Fetch Source Page": {
+      "main": [
+        [
+          {
+            "node": "Extract Clean Text (Size-Capped)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract Clean Text (Size-Capped)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Clean Text (Size-Capped)": {
+      "main": [
+        [
+          {
+            "node": "Persist Discovered Evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Discovered Evidence": {
+      "main": [
+        [
+          {
+            "node": "Loop Candidate URLs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Candidate URLs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Candidate URLs": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Discovered Sources",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Safe Fetch Source Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 300
+  },
+  "versionId": "3dc3d817-97e2-5d49-98e7-4e2b757a6517",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Research-Agents"
+    }
+  ]
+}

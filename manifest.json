@@ -1,0 +1,750 @@
+{
+  "platform_name": "Autonomous AI Intelligence & Research Platform (AIP)",
+  "version": "1.0.0",
+  "target_n8n_version": "2.45.4",
+  "target_postgres_version": "16+ with pgvector & pg_trgm",
+  "default_timezone": "Asia/Kolkata",
+  "required_credentials": [
+    {
+      "placeholder_id": "CRED_POSTGRES_AIP",
+      "name": "AIP PostgreSQL",
+      "type": "postgres"
+    },
+    {
+      "placeholder_id": "CRED_GEMINI_API",
+      "name": "Gemini API Header Auth",
+      "type": "httpHeaderAuth",
+      "header": "x-goog-api-key"
+    },
+    {
+      "placeholder_id": "CRED_BRAVE_API",
+      "name": "Brave Search API Header Auth",
+      "type": "httpHeaderAuth",
+      "header": "X-Subscription-Token"
+    },
+    {
+      "placeholder_id": "CRED_GITHUB_API",
+      "name": "GitHub API Header Auth",
+      "type": "httpHeaderAuth",
+      "header": "Authorization"
+    },
+    {
+      "placeholder_id": "CRED_SMTP_AIP",
+      "name": "AIP SMTP",
+      "type": "smtp"
+    },
+    {
+      "placeholder_id": "CRED_ADMIN_WEBHOOK_AUTH",
+      "name": "Admin Webhook Header Auth",
+      "type": "httpHeaderAuth",
+      "header": "X-AIP-Admin-Token"
+    }
+  ],
+  "manual_connections_required_after_import": [
+    {
+      "parent": "01_intelligence_collector.json",
+      "node": "Call 02 Source Normalizer",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_02",
+      "target": "02_source_normalizer.json"
+    },
+    {
+      "parent": "02_source_normalizer.json",
+      "node": "Call 03 Deduplication Engine",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_03",
+      "target": "03_deduplication_engine.json"
+    },
+    {
+      "parent": "05_research_orchestrator.json",
+      "node": "1. Call 13 Historical Memory",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_13",
+      "target": "13_historical_memory_engine.json"
+    },
+    {
+      "parent": "05_research_orchestrator.json",
+      "node": "2. Call 06 Source Discovery",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_06",
+      "target": "06_source_discovery_agent.json"
+    },
+    {
+      "parent": "05_research_orchestrator.json",
+      "node": "3. Call 07 Research Analyst",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_07",
+      "target": "07_research_analyst_agent.json"
+    },
+    {
+      "parent": "05_research_orchestrator.json",
+      "node": "4. Call 08 Fact Verification",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_08",
+      "target": "08_fact_verification_agent.json"
+    },
+    {
+      "parent": "05_research_orchestrator.json",
+      "node": "5. Call 09 Technical Analyst",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_09",
+      "target": "09_technical_analysis_agent.json"
+    },
+    {
+      "parent": "05_research_orchestrator.json",
+      "node": "6. Call 10 Business Strategist",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_10",
+      "target": "10_business_strategy_agent.json"
+    },
+    {
+      "parent": "05_research_orchestrator.json",
+      "node": "7. Call 11 Opportunity Discovery",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_11",
+      "target": "11_opportunity_discovery_agent.json"
+    },
+    {
+      "parent": "05_research_orchestrator.json",
+      "node": "8. Call 14 Red-Team & Synthesis",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_14",
+      "target": "14_executive_synthesis_engine.json"
+    },
+    {
+      "parent": "15_daily_intelligence_digest.json",
+      "node": "Trigger 18 Email Delivery Engine",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_18",
+      "target": "18_email_delivery_engine.json"
+    },
+    {
+      "parent": "16_weekly_intelligence_report.json",
+      "node": "Trigger 18 Email Delivery",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_18",
+      "target": "18_email_delivery_engine.json"
+    },
+    {
+      "parent": "17_monthly_intelligence_report.json",
+      "node": "Trigger 18 Email Delivery",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_18",
+      "target": "18_email_delivery_engine.json"
+    },
+    {
+      "parent": "22_admin_configuration.json",
+      "node": "Trigger Manual Research (WF 05)",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_05",
+      "target": "05_research_orchestrator.json"
+    },
+    {
+      "parent": "22_admin_configuration.json",
+      "node": "Trigger Manual Daily Report (WF 15)",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_15",
+      "target": "15_daily_intelligence_digest.json"
+    },
+    {
+      "parent": "23_github_intelligence.json",
+      "node": "Send to 02 Source Normalizer",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_02",
+      "target": "02_source_normalizer.json"
+    },
+    {
+      "parent": "24_research_paper_monitor.json",
+      "node": "Send Papers to 02 Normalizer",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_02",
+      "target": "02_source_normalizer.json"
+    },
+    {
+      "parent": "ALL workflows except 21",
+      "node": "Workflow Settings -> errorWorkflow",
+      "placeholder": "REPLACE_WITH_WORKFLOW_ID_21",
+      "target": "21_error_recovery_engine.json"
+    }
+  ],
+  "workflows": [
+    {
+      "import_order": 1,
+      "file": "21_error_recovery_engine.json",
+      "name": "21 - Error Monitoring & Recovery Engine",
+      "purpose": "Global n8n Error Workflow + 15m stuck-job/outbox lease reaper + daily 03:00 IST bounded storage pruning",
+      "schedule": "Error Trigger + Every 15m",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL"
+      ],
+      "env_vars": [
+        "SMTP_TO_EMAIL"
+      ],
+      "db_tables": [
+        "workflow_errors",
+        "research_jobs",
+        "articles",
+        "report_outbox",
+        "configuration"
+      ]
+    },
+    {
+      "import_order": 2,
+      "file": "18_email_delivery_engine.json",
+      "name": "18 - Email Delivery Engine (Outbox)",
+      "purpose": "Transactional outbox SMTP email sender with atomic claiming and exponential backoff",
+      "schedule": "Every 10m + Sub-workflow",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL",
+        "AIP SMTP"
+      ],
+      "env_vars": [
+        "SMTP_FROM_EMAIL"
+      ],
+      "db_tables": [
+        "report_outbox",
+        "workflow_errors"
+      ]
+    },
+    {
+      "import_order": 3,
+      "file": "03_deduplication_engine.json",
+      "name": "03 - Deduplication & Event Clustering Engine",
+      "purpose": "4-layer dedup (URL, SHA-256 hash/syndication, pgvector cosine + pg_trgm fallback, event clustering)",
+      "schedule": "Sub-workflow",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Gemini API Header Auth"
+      ],
+      "env_vars": [
+        "ENABLE_VECTOR_EMBEDDINGS",
+        "GEMINI_EMBEDDING_MODEL"
+      ],
+      "db_tables": [
+        "articles",
+        "article_sources",
+        "intelligence_events",
+        "event_articles",
+        "configuration"
+      ]
+    },
+    {
+      "import_order": 4,
+      "file": "02_source_normalizer.json",
+      "name": "02 - Source Normalizer",
+      "purpose": "SSRF URL guard, tracking-param stripping, SHA-256 & syndication fingerprinting, canonical upsert",
+      "schedule": "Sub-workflow",
+      "dependencies": [
+        "03_deduplication_engine.json"
+      ],
+      "credentials": [
+        "AIP PostgreSQL"
+      ],
+      "env_vars": [],
+      "db_tables": [
+        "articles",
+        "article_sources"
+      ]
+    },
+    {
+      "import_order": 5,
+      "file": "13_historical_memory_engine.json",
+      "name": "13 - Historical Memory Engine",
+      "purpose": "Hybrid pgvector + FTS retrieval of prior research, predictions, rejected claims, trends, and opportunities",
+      "schedule": "Sub-workflow",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL"
+      ],
+      "env_vars": [],
+      "db_tables": [
+        "articles",
+        "research_results",
+        "historical_predictions",
+        "prediction_outcomes",
+        "research_claims",
+        "trend_snapshots",
+        "opportunities"
+      ]
+    },
+    {
+      "import_order": 6,
+      "file": "06_source_discovery_agent.json",
+      "name": "06 - Source Discovery Agent (Agent 2)",
+      "purpose": "Brave corroboration search, SSRF-safe article fetch, source tiering (1-5), evidence persistence",
+      "schedule": "Sub-workflow",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Brave Search API Header Auth"
+      ],
+      "env_vars": [],
+      "db_tables": [
+        "research_evidence"
+      ]
+    },
+    {
+      "import_order": 7,
+      "file": "07_research_analyst_agent.json",
+      "name": "07 - Research Analyst Agent (Agent 1)",
+      "purpose": "Investigates what happened, organizations, genuine novelty, historical delta, extracts claims",
+      "schedule": "Sub-workflow",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Gemini API Header Auth"
+      ],
+      "env_vars": [
+        "GEMINI_RESEARCH_MODEL"
+      ],
+      "db_tables": [
+        "agent_runs"
+      ]
+    },
+    {
+      "import_order": 8,
+      "file": "08_fact_verification_agent.json",
+      "name": "08 - Fact Verification Agent (Agent 3)",
+      "purpose": "Audits claims against primary/secondary sources, flags syndication & contradictions, persists research_claims",
+      "schedule": "Sub-workflow",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Gemini API Header Auth"
+      ],
+      "env_vars": [
+        "GEMINI_RESEARCH_MODEL"
+      ],
+      "db_tables": [
+        "agent_runs",
+        "research_claims"
+      ]
+    },
+    {
+      "import_order": 9,
+      "file": "09_technical_analysis_agent.json",
+      "name": "09 - Technical Analysis Agent (Agent 4)",
+      "purpose": "Evaluates architecture, stack, maturity, limitations, alternatives, and integration hooks",
+      "schedule": "Sub-workflow",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Gemini API Header Auth"
+      ],
+      "env_vars": [
+        "GEMINI_RESEARCH_MODEL"
+      ],
+      "db_tables": [
+        "agent_runs"
+      ]
+    },
+    {
+      "import_order": 10,
+      "file": "10_business_strategy_agent.json",
+      "name": "10 - Business Strategy Agent (Agent 5)",
+      "purpose": "Evaluates target customers, markets, moats, monetization (no fabricated TAM), and company movements",
+      "schedule": "Sub-workflow",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Gemini API Header Auth"
+      ],
+      "env_vars": [
+        "GEMINI_RESEARCH_MODEL"
+      ],
+      "db_tables": [
+        "agent_runs"
+      ]
+    },
+    {
+      "import_order": 11,
+      "file": "11_opportunity_discovery_agent.json",
+      "name": "11 - Opportunity Discovery Agent (Agent 6)",
+      "purpose": "Generates concrete MVP opportunities with validation checklists and deterministic 8-axis scoring",
+      "schedule": "Sub-workflow",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Gemini API Header Auth"
+      ],
+      "env_vars": [
+        "GEMINI_RESEARCH_MODEL"
+      ],
+      "db_tables": [
+        "agent_runs",
+        "opportunities",
+        "opportunity_evidence",
+        "research_evidence"
+      ]
+    },
+    {
+      "import_order": 12,
+      "file": "14_executive_synthesis_engine.json",
+      "name": "14 - Executive Synthesis Engine (Agents 8 & 9 + Scoring)",
+      "purpose": "Runs Agent 8 Red-Team (logged), Agent 9 Synthesis (with JSON repair), deterministic scoring, persists tech/biz implications & watchlist, predictions, graph edges, and escaped HP alerts",
+      "schedule": "Sub-workflow",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Gemini API Header Auth"
+      ],
+      "env_vars": [
+        "GEMINI_SYNTHESIS_MODEL",
+        "SMTP_TO_EMAIL"
+      ],
+      "db_tables": [
+        "configuration",
+        "research_results",
+        "intelligence_events",
+        "historical_predictions",
+        "research_graph_edges",
+        "agent_runs",
+        "report_outbox"
+      ]
+    },
+    {
+      "import_order": 13,
+      "file": "01_intelligence_collector.json",
+      "name": "01 - Intelligence Collector",
+      "purpose": "Rate-limited multi-source collector (Brave Search, Hacker News, RSS feeds, public APIs)",
+      "schedule": "Every 6 hours",
+      "dependencies": [
+        "02_source_normalizer.json"
+      ],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Brave Search API Header Auth"
+      ],
+      "env_vars": [],
+      "db_tables": [
+        "sources",
+        "research_topics",
+        "research_keywords",
+        "source_fetch_logs"
+      ]
+    },
+    {
+      "import_order": 14,
+      "file": "04_ai_triage_engine.json",
+      "name": "04 - AI Triage Engine",
+      "purpose": "Atomic article claiming with duplicate-event pre-triage skip, daily LLM budget check, Gemini Flash triage (thinkingBudget=0), bounded topic multiplier, and active-event deduplicated queueing",
+      "schedule": "Every 30 minutes",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Gemini API Header Auth"
+      ],
+      "env_vars": [
+        "GEMINI_TRIAGE_MODEL"
+      ],
+      "db_tables": [
+        "articles",
+        "event_articles",
+        "configuration",
+        "research_topics",
+        "monitored_entities",
+        "agent_runs",
+        "research_jobs"
+      ]
+    },
+    {
+      "import_order": 15,
+      "file": "05_research_orchestrator.json",
+      "name": "05 - Research Orchestrator",
+      "purpose": "Lease-safe queue consumer (max 3/run, daily LLM budget check, per-job 30m lease renewal, Agent 1 short-circuit, Retry-After backoff) orchestrating memory + 8 specialist agents",
+      "schedule": "Every 30 minutes + Sub-workflow",
+      "dependencies": [
+        "13_historical_memory_engine.json",
+        "06_source_discovery_agent.json",
+        "07_research_analyst_agent.json",
+        "08_fact_verification_agent.json",
+        "09_technical_analysis_agent.json",
+        "10_business_strategy_agent.json",
+        "11_opportunity_discovery_agent.json",
+        "14_executive_synthesis_engine.json"
+      ],
+      "credentials": [
+        "AIP PostgreSQL"
+      ],
+      "env_vars": [],
+      "db_tables": [
+        "configuration",
+        "research_jobs",
+        "articles"
+      ]
+    },
+    {
+      "import_order": 16,
+      "file": "12_trend_detection_engine.json",
+      "name": "12 - Trend Detection Engine (Agent 7)",
+      "purpose": "Volume-adjusted 1d/7d/30d/90d/180d SQL metrics across topic/entity/technology + z-score anomalies + Agent 7 interpretation & agent_runs logging",
+      "schedule": "Daily 06:30 IST",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Gemini API Header Auth"
+      ],
+      "env_vars": [
+        "GEMINI_RESEARCH_MODEL"
+      ],
+      "db_tables": [
+        "articles",
+        "event_articles",
+        "monitored_entities",
+        "configuration",
+        "trend_snapshots",
+        "agent_runs"
+      ]
+    },
+    {
+      "import_order": 17,
+      "file": "15_daily_intelligence_digest.json",
+      "name": "15 - Daily Intelligence Digest (08:00 IST)",
+      "purpose": "Generates 10-section escaped mobile HTML daily briefing with yesterday delta and idempotent outbox insert",
+      "schedule": "Daily 08:00 IST + Sub-workflow",
+      "dependencies": [
+        "18_email_delivery_engine.json"
+      ],
+      "credentials": [
+        "AIP PostgreSQL"
+      ],
+      "env_vars": [
+        "SMTP_TO_EMAIL"
+      ],
+      "db_tables": [
+        "configuration",
+        "research_results",
+        "trend_snapshots",
+        "opportunities",
+        "articles",
+        "report_outbox"
+      ]
+    },
+    {
+      "import_order": 18,
+      "file": "16_weekly_intelligence_report.json",
+      "name": "16 - Weekly Intelligence Report",
+      "purpose": "Generates 7-day trends, top opportunities, conclusion reversals, and next-week watchlist",
+      "schedule": "Sunday 09:00 IST",
+      "dependencies": [
+        "18_email_delivery_engine.json"
+      ],
+      "credentials": [
+        "AIP PostgreSQL"
+      ],
+      "env_vars": [
+        "SMTP_TO_EMAIL"
+      ],
+      "db_tables": [
+        "configuration",
+        "research_results",
+        "trend_snapshots",
+        "opportunities",
+        "report_outbox"
+      ]
+    },
+    {
+      "import_order": 19,
+      "file": "17_monthly_intelligence_report.json",
+      "name": "17 - Monthly Intelligence Report & Prediction Audit",
+      "purpose": "Evaluates due historical_predictions into prediction_outcomes, then generates 30/90/180d shifts, GitHub velocity, opportunity backlog, and prediction calibration report",
+      "schedule": "1st of Month 09:30 IST",
+      "dependencies": [
+        "18_email_delivery_engine.json"
+      ],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Gemini API Header Auth"
+      ],
+      "env_vars": [
+        "GEMINI_RESEARCH_MODEL",
+        "SMTP_TO_EMAIL"
+      ],
+      "db_tables": [
+        "configuration",
+        "research_results",
+        "trend_snapshots",
+        "opportunities",
+        "historical_predictions",
+        "prediction_outcomes",
+        "github_observations",
+        "report_outbox"
+      ]
+    },
+    {
+      "import_order": 20,
+      "file": "19_feedback_learning_engine.json",
+      "name": "19 - Feedback & Bounded Adaptive Learning Engine",
+      "purpose": "Authenticated feedback webhook + weekly +/-5% bounded topic weight tuning with audit logs",
+      "schedule": "Webhook (/webhook/aip-feedback) + Sun 03:00 IST",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Admin Webhook Header Auth"
+      ],
+      "env_vars": [],
+      "db_tables": [
+        "user_feedback",
+        "research_jobs",
+        "configuration",
+        "articles",
+        "research_topics",
+        "audit_logs"
+      ]
+    },
+    {
+      "import_order": 21,
+      "file": "20_system_health_monitor.json",
+      "name": "20 - System Health Monitor",
+      "purpose": "Live PostgreSQL telemetry measurement, health snapshots, and threshold-based deduplicated alerts",
+      "schedule": "Every 15 minutes",
+      "dependencies": [],
+      "credentials": [
+        "AIP PostgreSQL"
+      ],
+      "env_vars": [
+        "SMTP_TO_EMAIL"
+      ],
+      "db_tables": [
+        "v_system_health_latest",
+        "configuration",
+        "system_health",
+        "report_outbox"
+      ]
+    },
+    {
+      "import_order": 22,
+      "file": "22_admin_configuration.json",
+      "name": "22 - Admin Configuration API (Authenticated)",
+      "purpose": "Authenticated admin webhook for topics, keywords, sources, entities, approval-gated config updates, manual triggers, and health",
+      "schedule": "Webhook (/webhook/aip-admin)",
+      "dependencies": [
+        "05_research_orchestrator.json",
+        "15_daily_intelligence_digest.json"
+      ],
+      "credentials": [
+        "AIP PostgreSQL",
+        "Admin Webhook Header Auth"
+      ],
+      "env_vars": [],
+      "db_tables": [
+        "research_topics",
+        "research_keywords",
+        "sources",
+        "monitored_entities",
+        "configuration",
+        "audit_logs",
+        "v_system_health_latest"
+      ]
+    },
+    {
+      "import_order": 23,
+      "file": "23_github_intelligence.json",
+      "name": "23 - GitHub Repository Intelligence",
+      "purpose": "Tracks stars, forks, releases, 7-day commits, and deterministic velocity deltas across monitored GitHub repos with source_fetch_logs telemetry",
+      "schedule": "Every 12 hours",
+      "dependencies": [
+        "02_source_normalizer.json"
+      ],
+      "credentials": [
+        "AIP PostgreSQL",
+        "GitHub API Header Auth"
+      ],
+      "env_vars": [],
+      "db_tables": [
+        "monitored_entities",
+        "sources",
+        "source_fetch_logs",
+        "github_observations"
+      ]
+    },
+    {
+      "import_order": 24,
+      "file": "24_research_paper_monitor.json",
+      "name": "24 - Research Paper Monitor (arXiv)",
+      "purpose": "Monitors arXiv AI/Agent/Security categories via Atom API and feeds Tier-1 papers into normalizer",
+      "schedule": "Every 12 hours",
+      "dependencies": [
+        "02_source_normalizer.json"
+      ],
+      "credentials": [
+        "AIP PostgreSQL"
+      ],
+      "env_vars": [],
+      "db_tables": [
+        "sources",
+        "source_fetch_logs"
+      ]
+    }
+  ],
+  "post_import_helper_script": "deployment/link_workflows.py",
+  "vps_profile": {
+    "target_hardware": "Single VPS (2-4 vCPU, 4-8 GB RAM, 40-80 GB NVMe, zero Redis)",
+    "postgres_memory_profile": "shared_buffers=256MB, effective_cache_size=768MB, max_connections=50",
+    "n8n_concurrency_limit": 5,
+    "default_daily_llm_budget_usd": 2.0,
+    "default_embedding_model": "gemini-embedding-001",
+    "duplicate_event_research_guard": "uq_research_jobs_active_event",
+    "daily_storage_pruning_window_ist": "03:00-03:14 Asia/Kolkata (WF 21)"
+  },
+  "final_file_manifest": {
+    "total_files": 69,
+    "files": [
+      "AUDIT_REPORT.md",
+      "FINAL_STATUS.md",
+      "KNOWN_LIMITATIONS.md",
+      "PACKAGE_CONTENTS.md",
+      "REPAIR_REPORT.md",
+      "RUNTIME_READINESS_REPORT.md",
+      "database/migrations/001_initial_schema.sql",
+      "database/migrations/002_pgvector_and_indexes.sql",
+      "database/migrations/003_advanced_intelligence.sql",
+      "database/migrations/004_audit_repairs.sql",
+      "database/migrations/005_vps_optimization.sql",
+      "database/rollback.sql",
+      "database/schema.sql",
+      "database/seed_data.sql",
+      "deployment/.env.example",
+      "deployment/backup.sh",
+      "deployment/docker-compose.yml",
+      "deployment/healthcheck.sh",
+      "deployment/link_workflows.py",
+      "deployment/restore.sh",
+      "deployment/reverse-proxy/Caddyfile",
+      "deployment/reverse-proxy/nginx-aip.conf",
+      "documentation/API_CONFIGURATION.md",
+      "documentation/ARCHITECTURE.md",
+      "documentation/IMPLEMENTATION_GUIDE.md",
+      "documentation/MAINTENANCE.md",
+      "documentation/README.md",
+      "documentation/SECURITY.md",
+      "documentation/TROUBLESHOOTING.md",
+      "manifest.json",
+      "prompts/business_strategist.md",
+      "prompts/executive_synthesis.md",
+      "prompts/opportunity_discovery.md",
+      "prompts/red_team.md",
+      "prompts/research_analyst.md",
+      "prompts/technical_analyst.md",
+      "prompts/trend_analyst.md",
+      "prompts/triage.md",
+      "prompts/verification.md",
+      "tests/runtime_readiness_audit.py",
+      "tests/runtime_readiness_results.json",
+      "tests/sample_articles.json",
+      "tests/test_cases.md",
+      "tests/validate_platform.py",
+      "tests/validation_report.json",
+      "workflows/01_intelligence_collector.json",
+      "workflows/02_source_normalizer.json",
+      "workflows/03_deduplication_engine.json",
+      "workflows/04_ai_triage_engine.json",
+      "workflows/05_research_orchestrator.json",
+      "workflows/06_source_discovery_agent.json",
+      "workflows/07_research_analyst_agent.json",
+      "workflows/08_fact_verification_agent.json",
+      "workflows/09_technical_analysis_agent.json",
+      "workflows/10_business_strategy_agent.json",
+      "workflows/11_opportunity_discovery_agent.json",
+      "workflows/12_trend_detection_engine.json",
+      "workflows/13_historical_memory_engine.json",
+      "workflows/14_executive_synthesis_engine.json",
+      "workflows/15_daily_intelligence_digest.json",
+      "workflows/16_weekly_intelligence_report.json",
+      "workflows/17_monthly_intelligence_report.json",
+      "workflows/18_email_delivery_engine.json",
+      "workflows/19_feedback_learning_engine.json",
+      "workflows/20_system_health_monitor.json",
+      "workflows/21_error_recovery_engine.json",
+      "workflows/22_admin_configuration.json",
+      "workflows/23_github_intelligence.json",
+      "workflows/24_research_paper_monitor.json"
+    ]
+  }
+}

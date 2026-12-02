@@ -1,0 +1,330 @@
+{
+  "name": "02 - Source Normalizer",
+  "nodes": [
+    {
+      "id": "efe259e2-a267-548d-8fe6-f9145841cb11",
+      "name": "Sub-workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        280
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "d34af37c-307b-5044-87b0-6a7dfb7184e3",
+      "name": "Manual Test Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        460
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "158e7a4d-2a58-5130-bf52-7bb22b2b921a",
+      "name": "Normalize, Validate URL (SSRF) & Hash",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const crypto = require('crypto');\n\nconst TRACKING_PARAMS = new Set([\n  'utm_source','utm_medium','utm_campaign','utm_term','utm_content','utm_id',\n  'fbclid','gclid','mc_cid','mc_eid','ref','ref_src','source','mkt_tok'\n]);\n\nfunction isBlockedHost(host) {\n  const h = (host || '').toLowerCase().replace(/^\\[|\\]$/g, '');\n  if (!h || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return true;\n  if (h === '::1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) return true;\n  if (/^0\\.0\\.0\\.0$/.test(h) || /^127\\./.test(h) || /^10\\./.test(h) || /^192\\.168\\./.test(h) || /^169\\.254\\./.test(h)) return true;\n  const m172 = h.match(/^172\\.(\\d+)\\./);\n  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;\n  return false;\n}\n\nfunction canonicalizeUrl(rawUrl) {\n  try {\n    const u = new URL(String(rawUrl || '').trim());\n    if (u.protocol !== 'http:' && u.protocol !== 'https:') return { valid: false, reason: 'disallowed_scheme' };\n    if (isBlockedHost(u.hostname)) return { valid: false, reason: 'ssrf_blocked_host' };\n    u.hash = '';\n    for (const key of [...u.searchParams.keys()]) {\n      if (TRACKING_PARAMS.has(key.toLowerCase())) u.searchParams.delete(key);\n    }\n    u.searchParams.sort();\n    let canonical = u.toString();\n    if (canonical.endsWith('/') && u.pathname !== '/') canonical = canonical.slice(0, -1);\n    return { valid: true, canonical_url: canonical, hostname: u.hostname.toLowerCase() };\n  } catch (e) {\n    return { valid: false, reason: 'malformed_url' };\n  }\n}\n\nfunction cleanText(str, maxLen) {\n  return String(str || '')\n    .replace(/<[^>]+>/g, ' ')\n    .replace(/[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]/g, '')\n    .replace(/\\s+/g, ' ')\n    .trim()\n    .slice(0, maxLen);\n}\n\nconst out = [];\nfor (const item of $input.all()) {\n  const r = item.json || {};\n  const urlCheck = canonicalizeUrl(r.original_url);\n  if (!urlCheck.valid) {\n    out.push({ json: { _valid: false, _reject_reason: urlCheck.reason, original_url: r.original_url || '' } });\n    continue;\n  }\n  const title = cleanText(r.title, 400);\n  if (title.length < 5) {\n    out.push({ json: { _valid: false, _reject_reason: 'empty_or_short_title', original_url: r.original_url } });\n    continue;\n  }\n  const description = cleanText(r.description, 2000);\n  const content = cleanText(r.content || description, 20000);\n  const hashInput = (title.toLowerCase() + '|' + content.slice(0, 1500).toLowerCase()).trim();\n  const contentHash = crypto.createHash('sha256').update(hashInput).digest('hex');\n  // Syndication fingerprint: normalized headline + first 300 chars stripped of punctuation\n  const synNorm = (title + ' ' + description.slice(0, 300)).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();\n  const syndicationFp = crypto.createHash('sha256').update(synNorm).digest('hex').slice(0, 32);\n\n  let publishedAt = null;\n  if (r.published_at) {\n    const dt = new Date(r.published_at);\n    if (!Number.isNaN(dt.getTime()) && dt.getFullYear() >= 2000 && dt.getFullYear() <= 2100) {\n      publishedAt = dt.toISOString();\n    }\n  }\n\n  out.push({\n    json: {\n      _valid: true,\n      title,\n      canonical_url: urlCheck.canonical_url,\n      original_url: String(r.original_url).trim(),\n      canonical_domain: urlCheck.hostname,\n      source_id: r.source_id || null,\n      source_name: cleanText(r.source_name || urlCheck.hostname, 150),\n      source_tier: Math.min(5, Math.max(1, Number(r.source_tier || 3))),\n      topic: cleanText(r.topic || 'Artificial intelligence', 120),\n      subtopic: cleanText(r.subtopic || '', 120) || null,\n      description,\n      content,\n      author: cleanText(r.author || '', 200) || null,\n      published_at: publishedAt,\n      content_hash: contentHash,\n      syndication_fingerprint: syndicationFp,\n      language: cleanText(r.language || 'en', 16),\n      metadata_json: r.raw_meta || r.metadata_json || {}\n    }\n  });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "6cf838cb-6109-574b-8ed8-55bbf1061c8b",
+      "name": "Is Valid Normalized Record?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        560,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "476e56f5-a0d3-58eb-be8b-7e162222358d",
+              "leftValue": "={{ $json._valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dbe64815-c017-55e0-9272-46237afc02e1",
+      "name": "Upsert Canonical Article & Provenance",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        840,
+        280
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins AS (\n  INSERT INTO articles (\n    title, canonical_url, original_url, source_id, source_name, source_tier,\n    topic, subtopic, description, content, author, published_at,\n    content_hash, syndication_fingerprint, language, status, metadata_json\n  )\n  VALUES (\n    $1, $2, $3, NULLIF($4, '')::uuid, $5, $6::smallint,\n    $7, NULLIF($8, ''), $9, $10, NULLIF($11, ''), NULLIF($12, '')::timestamptz,\n    $13, $14, $15, 'new', $16::jsonb\n  )\n  ON CONFLICT (canonical_url) DO UPDATE\n    SET retrieved_at = NOW(),\n        updated_at = NOW()\n  RETURNING id, (xmax = 0) AS is_newly_inserted, title, canonical_url, content_hash, syndication_fingerprint, topic, source_name, source_tier, description\n),\nprov AS (\n  INSERT INTO article_sources (article_id, source_id, source_name, observed_url, observed_title)\n  SELECT ins.id, NULLIF($4, '')::uuid, $5, $3, $1 FROM ins\n  ON CONFLICT (article_id, observed_url) DO NOTHING\n)\nSELECT * FROM ins;",
+        "options": {
+          "queryReplacement": "={{ [$json.title, $json.canonical_url, $json.original_url, $json.source_id || '', $json.source_name, $json.source_tier, $json.topic, $json.subtopic || '', $json.description, $json.content, $json.author || '', $json.published_at || '', $json.content_hash, $json.syndication_fingerprint, $json.language, JSON.stringify($json.metadata_json || {})] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "de29c367-b12b-5f0e-b2bd-37f041cbd42c",
+      "name": "Is Newly Inserted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        240
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b8b974e5-d3a7-5853-9a7f-851faceb2131",
+              "leftValue": "={{ $json.is_newly_inserted }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "3b1e9e95-91ba-599f-8948-55d3f5f91c3e",
+      "name": "Call 03 Deduplication Engine",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1400,
+        180
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_03",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        },
+        "mode": "each"
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "6d1ef37f-035e-5c89-99b1-034442bb1787",
+      "name": "Duplicate URL Recorded in Provenance",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1400,
+        340
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "d5fbfa84-dad9-5c0e-954f-e473b29e2d50",
+      "name": "Invalid Record Discarded Safely",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        840,
+        480
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "3b400b43-a59c-5156-bece-9d48989f29fc",
+      "name": "Return Normalizer Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        280
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return [{ json: { normalized_count: $input.all().length, status: 'ok' } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Sub-workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize, Validate URL (SSRF) & Hash",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize, Validate URL (SSRF) & Hash",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize, Validate URL (SSRF) & Hash": {
+      "main": [
+        [
+          {
+            "node": "Is Valid Normalized Record?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid Normalized Record?": {
+      "main": [
+        [
+          {
+            "node": "Upsert Canonical Article & Provenance",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Invalid Record Discarded Safely",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Canonical Article & Provenance": {
+      "main": [
+        [
+          {
+            "node": "Is Newly Inserted?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Invalid Record Discarded Safely",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Newly Inserted?": {
+      "main": [
+        [
+          {
+            "node": "Call 03 Deduplication Engine",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Duplicate URL Recorded in Provenance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call 03 Deduplication Engine": {
+      "main": [
+        [
+          {
+            "node": "Return Normalizer Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Normalizer Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 300
+  },
+  "versionId": "5b58791f-db2c-56e9-af88-13314dfd82d8",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Collection"
+    }
+  ]
+}

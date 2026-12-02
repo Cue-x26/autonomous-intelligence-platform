@@ -1,0 +1,281 @@
+{
+  "generated_at_utc": "2026-12-02T03:22:24.452433+00:00",
+  "audit_scope_transparency": {
+    "json_syntax_validated": true,
+    "node_types_and_versions_whitelisted_for_n8n_2_45": true,
+    "graph_connections_and_error_branches_validated": true,
+    "execute_workflow_passthrough_checked": true,
+    "postgres_always_output_data_checked": true,
+    "sql_parameter_placeholder_parity_and_columns_checked": true,
+    "docker_builtin_allowlist_and_n8n_internal_schema_checked": true,
+    "expression_syntax_and_secret_scan_validated": true,
+    "manifest_and_prompt_sync_checked": true,
+    "javascript_code_nodes_syntax_checked_with_node": false,
+    "live_n8n_import_tested": false,
+    "live_n8n_runtime_tested": false,
+    "live_external_api_integration_tested": false,
+    "honesty_note": "No live n8n server, PostgreSQL instance, or external Gemini/Brave/GitHub/SMTP API credentials exist in the build sandbox. All static structural, syntactic, SQL schema/placeholder, deployment config, and security checks were executed programmatically by tests/validate_platform.py; live import and runtime testing remain to be run on the target VPS."
+  },
+  "summary": {
+    "total_workflows": 24,
+    "workflows_passed": 24,
+    "workflows_failed": 0,
+    "total_nodes_across_platform": 326,
+    "total_edges_across_platform": 438,
+    "database_tables_defined": 27,
+    "database_views_defined": 1,
+    "sql_issues": 0,
+    "js_syntax_issues": null,
+    "platform_level_errors": 0,
+    "total_errors": 0,
+    "total_warnings": 0
+  },
+  "platform_errors": [],
+  "database_tables": [
+    "agent_runs",
+    "article_sources",
+    "articles",
+    "audit_logs",
+    "configuration",
+    "event_articles",
+    "github_observations",
+    "historical_predictions",
+    "intelligence_events",
+    "monitored_entities",
+    "opportunities",
+    "opportunity_evidence",
+    "prediction_outcomes",
+    "report_outbox",
+    "research_claims",
+    "research_evidence",
+    "research_graph_edges",
+    "research_jobs",
+    "research_keywords",
+    "research_results",
+    "research_topics",
+    "source_fetch_logs",
+    "sources",
+    "system_health",
+    "trend_snapshots",
+    "user_feedback",
+    "workflow_errors"
+  ],
+  "workflows": [
+    {
+      "file": "01_intelligence_collector.json",
+      "workflow_name": "01 - Intelligence Collector",
+      "node_count": 23,
+      "connection_edges": 35,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "02_source_normalizer.json",
+      "workflow_name": "02 - Source Normalizer",
+      "node_count": 10,
+      "connection_edges": 11,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "03_deduplication_engine.json",
+      "workflow_name": "03 - Deduplication & Event Clustering Engine",
+      "node_count": 16,
+      "connection_edges": 25,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "04_ai_triage_engine.json",
+      "workflow_name": "04 - AI Triage Engine",
+      "node_count": 13,
+      "connection_edges": 18,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "05_research_orchestrator.json",
+      "workflow_name": "05 - Research Orchestrator",
+      "node_count": 29,
+      "connection_edges": 43,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "06_source_discovery_agent.json",
+      "workflow_name": "06 - Source Discovery Agent (Agent 2)",
+      "node_count": 12,
+      "connection_edges": 15,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "07_research_analyst_agent.json",
+      "workflow_name": "07 - Research Analyst Agent (Agent 1)",
+      "node_count": 16,
+      "connection_edges": 20,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "08_fact_verification_agent.json",
+      "workflow_name": "08 - Fact Verification Agent (Agent 3)",
+      "node_count": 18,
+      "connection_edges": 23,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "09_technical_analysis_agent.json",
+      "workflow_name": "09 - Technical Analysis Agent (Agent 4)",
+      "node_count": 16,
+      "connection_edges": 20,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "10_business_strategy_agent.json",
+      "workflow_name": "10 - Business Strategy Agent (Agent 5)",
+      "node_count": 16,
+      "connection_edges": 20,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "11_opportunity_discovery_agent.json",
+      "workflow_name": "11 - Opportunity Discovery Agent (Agent 6)",
+      "node_count": 18,
+      "connection_edges": 23,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "12_trend_detection_engine.json",
+      "workflow_name": "12 - Trend Detection Engine (Agent 7)",
+      "node_count": 11,
+      "connection_edges": 11,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "13_historical_memory_engine.json",
+      "workflow_name": "13 - Historical Memory Engine",
+      "node_count": 4,
+      "connection_edges": 4,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "14_executive_synthesis_engine.json",
+      "workflow_name": "14 - Executive Synthesis Engine (Agents 8 & 9 + Scoring)",
+      "node_count": 18,
+      "connection_edges": 24,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "15_daily_intelligence_digest.json",
+      "workflow_name": "15 - Daily Intelligence Digest (08:00 IST)",
+      "node_count": 8,
+      "connection_edges": 8,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "16_weekly_intelligence_report.json",
+      "workflow_name": "16 - Weekly Intelligence Report",
+      "node_count": 7,
+      "connection_edges": 7,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "17_monthly_intelligence_report.json",
+      "workflow_name": "17 - Monthly Intelligence Report & Prediction Audit",
+      "node_count": 13,
+      "connection_edges": 16,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "18_email_delivery_engine.json",
+      "workflow_name": "18 - Email Delivery Engine (Outbox)",
+      "node_count": 11,
+      "connection_edges": 16,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "19_feedback_learning_engine.json",
+      "workflow_name": "19 - Feedback & Bounded Adaptive Learning Engine",
+      "node_count": 8,
+      "connection_edges": 7,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "20_system_health_monitor.json",
+      "workflow_name": "20 - System Health Monitor",
+      "node_count": 8,
+      "connection_edges": 9,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "21_error_recovery_engine.json",
+      "workflow_name": "21 - Error Monitoring & Recovery Engine",
+      "node_count": 7,
+      "connection_edges": 6,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "22_admin_configuration.json",
+      "workflow_name": "22 - Admin Configuration API (Authenticated)",
+      "node_count": 17,
+      "connection_edges": 38,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "23_github_intelligence.json",
+      "workflow_name": "23 - GitHub Repository Intelligence",
+      "node_count": 15,
+      "connection_edges": 22,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "file": "24_research_paper_monitor.json",
+      "workflow_name": "24 - Research Paper Monitor (arXiv)",
+      "node_count": 12,
+      "connection_edges": 17,
+      "passed": true,
+      "errors": [],
+      "warnings": []
+    }
+  ]
+}

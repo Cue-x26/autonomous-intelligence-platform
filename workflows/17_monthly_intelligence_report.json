@@ -1,0 +1,480 @@
+{
+  "name": "17 - Monthly Intelligence Report & Prediction Audit",
+  "nodes": [
+    {
+      "id": "431d57f0-3ae5-52ad-84a0-756bd3092e44",
+      "name": "1st of Month 09:30 IST Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        260
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 9 1 * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "de524c43-810e-5a0c-99f8-aeac7dca3a50",
+      "name": "Manual Monthly Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        440
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "0b6e2c71-41cf-5f02-a17d-8933d0eb7f42",
+      "name": "Query 30/90/180d Shifts & Predictions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1580,
+        350
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  to_char(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM') AS report_month,\n  COALESCE((SELECT config_value->>'primary' FROM configuration WHERE config_key = 'email_recipients'), '') AS recipient,\n  COALESCE((SELECT jsonb_agg(t ORDER BY t.window_days ASC, t.trend_score DESC) FROM (\n    SELECT window_days, dimension_value, article_count, growth_rate_pct, trend_direction, trend_score, interpretation\n    FROM trend_snapshots WHERE window_days IN (30, 90, 180) AND snapshot_date >= CURRENT_DATE - INTERVAL '7 days'\n    ORDER BY trend_score DESC LIMIT 12\n  ) t), '[]'::jsonb) AS long_term_trends,\n  COALESCE((SELECT jsonb_agg(o ORDER BY o.composite_score DESC) FROM (\n    SELECT title, status, composite_score, target_audience, recommended_next_action\n    FROM opportunities WHERE status NOT IN ('rejected', 'completed') ORDER BY composite_score DESC LIMIT 10\n  ) o), '[]'::jsonb) AS opp_backlog,\n  COALESCE((SELECT jsonb_agg(p) FROM (\n    SELECT hp.hypothesis, hp.confidence, hp.target_evaluation_date, hp.status,\n           po.outcome_status, po.accuracy_score, po.observed_evidence\n    FROM historical_predictions hp\n    LEFT JOIN prediction_outcomes po ON po.prediction_id = hp.prediction_id\n    WHERE hp.target_evaluation_date <= CURRENT_DATE + INTERVAL '7 days'\n    ORDER BY hp.target_evaluation_date DESC LIMIT 10\n  ) p), '[]'::jsonb) AS predictions_audit,\n  COALESCE((SELECT jsonb_agg(g) FROM (\n    SELECT repo_full_name, MAX(stars) AS stars, SUM(stars_delta_24h) AS stars_30d_delta, MAX(latest_release_tag) AS latest_release\n    FROM github_observations WHERE observed_at >= NOW() - INTERVAL '30 days'\n    GROUP BY repo_full_name ORDER BY stars_30d_delta DESC LIMIT 8\n  ) g), '[]'::jsonb) AS github_velocity;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "9f30a06d-1a96-595f-b4f1-e7e89b6baaaa",
+      "name": "Render Monthly Strategic HTML Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1880,
+        350
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const d = $input.first().json;\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');\nconst recipient = (d.recipient && !d.recipient.includes('CHANGE_ME')) ? d.recipient : ($env.SMTP_TO_EMAIL || 'owner@example.com');\nconst trends = d.long_term_trends || [], opps = d.opp_backlog || [], preds = d.predictions_audit || [], gh = d.github_velocity || [];\n\nconst html = `<!DOCTYPE html><html><body style=\"font-family:sans-serif;max-width:680px;margin:0 auto;padding:20px;color:#1e293b;\">\n<h1>Monthly Strategic Intelligence Review (${esc(d.report_month)})</h1>\n<h2>1. Long-Term Shifts &amp; Trends (30 / 90 / 180 Days)</h2>\n<ul>${trends.map(t => `<li><strong>${esc(t.dimension_value)}</strong> (${esc(t.window_days)}d, ${esc(t.trend_direction)}): ${esc(t.article_count)} articles, ${esc(t.growth_rate_pct)}% delta \u2014 ${esc(t.interpretation)}</li>`).join('') || '<li>Building 30-180d baseline data.</li>'}</ul>\n<h2>2. Open-Source &amp; Technology Velocity (GitHub)</h2>\n<ul>${gh.map(g => `<li><strong>${esc(g.repo_full_name)}</strong>: ${esc(g.stars)} stars (+${esc(g.stars_30d_delta)} in 30d), latest release: ${esc(g.latest_release || 'n/a')}</li>`).join('') || '<li>No GitHub observations recorded yet.</li>'}</ul>\n<h2>3. Ranked Opportunity Backlog</h2>\n<ol>${opps.map(o => `<li><strong>${esc(o.title)}</strong> [${esc(o.status)}] (${esc(o.composite_score)}/100) \u2014 Target: ${esc(o.target_audience)}. Next: ${esc(o.recommended_next_action)}</li>`).join('') || '<li>No active opportunities in backlog.</li>'}</ol>\n<h2>4. Predictions vs Outcomes Calibration</h2>\n<ul>${preds.map(p => `<li><strong>Hypothesis:</strong> ${esc(p.hypothesis)} (Conf: ${esc(p.confidence)}%, Due: ${esc(p.target_evaluation_date)}) \u2014 <em>Outcome:</em> ${esc(p.outcome_status || 'Pending evaluation')} ${p.accuracy_score != null ? `(${esc(p.accuracy_score)}%)` : ''}</li>`).join('') || '<li>No predictions due for evaluation yet.</li>'}</ul>\n<h2>5. Research Priority Recommendations</h2>\n<p>Review feedback audit logs and elevate priority weights on topics showing sustained 30d/90d acceleration while pruning high-noise low-relevance sources.</p>\n</body></html>`;\n\nreturn [{ json: {\n  idempotency_key: 'monthly-' + d.report_month,\n  report_type: 'monthly_report',\n  recipient,\n  subject: `[AIP Monthly Strategic Review] ${d.report_month} \u2014 Industry Shifts & Prediction Calibration`,\n  content: html\n} }];"
+      }
+    },
+    {
+      "id": "310ad893-0f8e-5218-89a1-bf7b551c3f4c",
+      "name": "Insert Monthly Outbox (Idempotent)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2160,
+        350
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO report_outbox (idempotency_key, report_type, recipient, subject, content, status)\nVALUES ($1, $2, $3, $4, $5, 'pending')\nON CONFLICT (idempotency_key) DO NOTHING\nRETURNING report_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.idempotency_key, $json.report_type, $json.recipient, $json.subject, $json.content] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "f118342a-ede2-5380-a2a6-2c0bd43b13ea",
+      "name": "Trigger 18 Email Delivery",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2440,
+        350
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_18",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "fbcbccab-dc5d-5788-b02d-96ea885d7529",
+      "name": "Monthly Report Complete",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2700,
+        350
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "fb4d7a17-84ea-53ca-ba52-39b03a72ad3e",
+      "name": "Fetch Due Predictions & Recent Evidence",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        280,
+        350
+      ],
+      "alwaysOutputData": true,
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COALESCE((SELECT jsonb_agg(p) FROM (\n    SELECT prediction_id, hypothesis, confidence, target_evaluation_date, created_at\n    FROM historical_predictions\n    WHERE status = 'open' AND target_evaluation_date <= CURRENT_DATE\n    ORDER BY target_evaluation_date ASC LIMIT 10\n  ) p), '[]'::jsonb) AS due_predictions,\n  COALESCE((SELECT jsonb_agg(r) FROM (\n    SELECT headline, executive_summary, verification_status, source_links_json, created_at\n    FROM research_results\n    WHERE created_at >= NOW() - INTERVAL '45 days'\n    ORDER BY overall_score DESC LIMIT 25\n  ) r), '[]'::jsonb) AS recent_evidence;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "75ffb5d3-53f1-5c23-b793-656d6f12c578",
+      "name": "Has Due Predictions?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        540,
+        350
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e2513b3d-5a6c-5246-8fe8-d1df987f5dd5",
+              "leftValue": "={{ Array.isArray($json.due_predictions) && $json.due_predictions.length > 0 }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "17b3f8a8-3494-522a-868a-207e21764d9d",
+      "name": "Prepare Prediction Evaluation Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const d = $input.first().json;\nconst model = $env.GEMINI_RESEARCH_MODEL || 'gemini-2.5-flash';\nconst sys = 'You are an objective Prediction Calibration Auditor. Evaluate each due hypothesis strictly against the provided recent verified research results. If insufficient evidence exists, mark outcome_status as \"inconclusive\" and accuracy_score as 50. NEVER fabricate outcomes or URLs. Output ONLY JSON: {\"evaluations\":[{\"prediction_id\":\"uuid\",\"outcome_status\":\"correct|partially_correct|incorrect|inconclusive\",\"accuracy_score\":0,\"observed_evidence\":\"string\",\"evidence_urls\":[\"url\"]}]}';\nconst userTxt = 'Due Predictions:\\n' + JSON.stringify(d.due_predictions) + '\\n\\nRecent Research Results (45d):\\n' + JSON.stringify(d.recent_evidence).slice(0, 12000);\nreturn [{ json: { _model_name: model, _body: { systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: 'user', parts: [{ text: userTxt }] }], generationConfig: { temperature: 0.1, maxOutputTokens: 4096, responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 0 } } } } }];"
+      }
+    },
+    {
+      "id": "9ee8338e-e848-52ca-b8fa-bb6f2e4e9880",
+      "name": "Call Gemini Prediction Evaluator",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1060,
+        220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json._model_name }}:generateContent",
+        "options": {
+          "timeout": 45000
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json._body) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CRED_GEMINI_API",
+          "name": "Gemini API Header Auth"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "ffd2f157-47f0-5662-a522-b5e4b54220b9",
+      "name": "Parse Prediction Outcomes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const raw = ($input.first()?.json?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim().replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/, '').trim();\nlet evals = [];\ntry { const p = JSON.parse(raw); if (Array.isArray(p?.evaluations)) evals = p.evaluations; } catch { evals = []; }\nconst uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;\nconst clean = evals.filter(e => e && uuidRe.test(String(e.prediction_id || '')));\nreturn [{ json: { evaluations_json: JSON.stringify(clean) } }];"
+      }
+    },
+    {
+      "id": "c3a0a8d9-d2c9-571a-88c5-e5e9b84b9636",
+      "name": "Persist Prediction Outcomes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1560,
+        220
+      ],
+      "alwaysOutputData": true,
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins AS (\n  INSERT INTO prediction_outcomes (prediction_id, outcome_status, accuracy_score, observed_evidence, evidence_urls_json)\n  SELECT (e->>'prediction_id')::uuid,\n         CASE WHEN (e->>'outcome_status') IN ('correct','partially_correct','incorrect','inconclusive') THEN e->>'outcome_status' ELSE 'inconclusive' END,\n         LEAST(100, GREATEST(0, COALESCE((e->>'accuracy_score')::numeric, 50))),\n         COALESCE(NULLIF(e->>'observed_evidence', ''), 'Insufficient evidence observed.'),\n         COALESCE(e->'evidence_urls', '[]'::jsonb)\n  FROM jsonb_array_elements($1::jsonb) AS e\n  ON CONFLICT (prediction_id) DO NOTHING\n  RETURNING prediction_id\n),\nupd AS (\n  UPDATE historical_predictions SET status = 'evaluated'\n  WHERE prediction_id IN (SELECT prediction_id FROM ins)\n)\nSELECT COUNT(*) AS outcomes_recorded FROM ins;",
+        "options": {
+          "queryReplacement": "={{ [$json.evaluations_json || '[]'] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    }
+  ],
+  "connections": {
+    "1st of Month 09:30 IST Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Due Predictions & Recent Evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Monthly Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Due Predictions & Recent Evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query 30/90/180d Shifts & Predictions": {
+      "main": [
+        [
+          {
+            "node": "Render Monthly Strategic HTML Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render Monthly Strategic HTML Report": {
+      "main": [
+        [
+          {
+            "node": "Insert Monthly Outbox (Idempotent)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Monthly Outbox (Idempotent)": {
+      "main": [
+        [
+          {
+            "node": "Trigger 18 Email Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger 18 Email Delivery": {
+      "main": [
+        [
+          {
+            "node": "Monthly Report Complete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Monthly Report Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Due Predictions & Recent Evidence": {
+      "main": [
+        [
+          {
+            "node": "Has Due Predictions?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Due Predictions?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Prediction Evaluation Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Query 30/90/180d Shifts & Predictions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Prediction Evaluation Prompt": {
+      "main": [
+        [
+          {
+            "node": "Call Gemini Prediction Evaluator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Gemini Prediction Evaluator": {
+      "main": [
+        [
+          {
+            "node": "Parse Prediction Outcomes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Query 30/90/180d Shifts & Predictions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Prediction Outcomes": {
+      "main": [
+        [
+          {
+            "node": "Persist Prediction Outcomes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Prediction Outcomes": {
+      "main": [
+        [
+          {
+            "node": "Query 30/90/180d Shifts & Predictions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Query 30/90/180d Shifts & Predictions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 600
+  },
+  "versionId": "c5c801dd-7404-50c5-84cc-3a38f92832e6",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Trends-Reporting"
+    }
+  ]
+}

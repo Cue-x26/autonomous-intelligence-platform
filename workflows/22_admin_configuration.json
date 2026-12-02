@@ -1,0 +1,1032 @@
+{
+  "name": "22 - Admin Configuration API (Authenticated)",
+  "nodes": [
+    {
+      "id": "4cffd23b-3f8a-5ad7-acf9-497d96ee2335",
+      "name": "Admin Webhook (Header Auth)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        420
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "aip-admin",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CRED_ADMIN_WEBHOOK_AUTH",
+          "name": "Admin Webhook Header Auth"
+        }
+      },
+      "webhookId": "314819a2-b2ac-58c8-a404-88f47b9d2eac"
+    },
+    {
+      "id": "941f0ace-41cb-5415-ae02-33ccd7c74944",
+      "name": "Validate Admin Action & Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const body = $input.first()?.json?.body || $input.first()?.json || {};\nconst action = String(body.action || '');\nconst payload = (body.payload && typeof body.payload === 'object') ? body.payload : {};\nconst actor = String(body.actor || 'admin_api').slice(0, 100);\nconst fail = (msg) => [{ json: { action: 'invalid', http_status: 400, body: { ok: false, error: msg } } }];\n\nconst allowed = new Set([\n  'add_topic', 'remove_topic', 'toggle_source', 'add_monitored_entity',\n  'update_config', 'approve_config_change', 'add_keyword', 'remove_keyword',\n  'trigger_research', 'trigger_report', 'get_health'\n]);\nif (!allowed.has(action)) return fail('Unsupported action. Allowed: ' + [...allowed].join(', '));\n\nif (action === 'add_topic' && !String(payload.name || '').trim()) return fail('payload.name is required for add_topic');\nif (action === 'remove_topic' && !String(payload.name || payload.slug || '').trim()) return fail('payload.name or payload.slug is required');\nif (action === 'toggle_source' && (!String(payload.source_name || '').trim() || typeof payload.enabled !== 'boolean')) return fail('payload.source_name and boolean payload.enabled are required');\nif (action === 'add_monitored_entity') {\n  const validTypes = new Set(['company','competitor','technology','github_repo','person','product']);\n  const et = String(payload.entity_type || 'company');\n  if (!validTypes.has(et) || !String(payload.name || '').trim()) return fail('Valid payload.entity_type and payload.name are required');\n}\nif (action === 'update_config' && (!String(payload.config_key || '').trim() || !payload.config_value || typeof payload.config_value !== 'object')) return fail('payload.config_key and object payload.config_value are required');\nif (action === 'approve_config_change' && !Number.isInteger(Number(payload.audit_id))) return fail('Integer payload.audit_id is required');\nif (action === 'add_keyword') {\n  const validKTypes = new Set(['include','exclude','search_query']);\n  if (!String(payload.topic_name || '').trim() || !String(payload.keyword || '').trim() || !validKTypes.has(String(payload.keyword_type || 'search_query'))) {\n    return fail('payload.topic_name, payload.keyword, and valid payload.keyword_type (include|exclude|search_query) are required');\n  }\n}\nif (action === 'remove_keyword' && !String(payload.keyword || '').trim()) return fail('payload.keyword is required');\n\nreturn [{ json: { action, payload, actor } }];"
+      }
+    },
+    {
+      "id": "c2ce8159-dee5-5b61-8c32-b0d59765e80f",
+      "name": "Route Admin Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        540,
+        420
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "3f6a994b-3454-533a-9a3d-0dbb40e88b17",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "add_topic",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "add_topic"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "e30b4ad2-917b-577f-8086-a65c57c9d6c1",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "remove_topic",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "remove_topic"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c03d47e9-e023-5981-92a1-43bb15ddb7d6",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "toggle_source",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "toggle_source"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "351c9c89-a543-5e89-a80c-3743276e8dc8",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "add_monitored_entity",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "add_monitored_entity"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "4b44ab63-0691-5891-8feb-61d6b31ab647",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "update_config",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "update_config"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "34244b5c-4707-50ff-9cd5-6195e2525bda",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "approve_config_change",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "approve_config_change"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "94f4d112-687d-5b3d-8d58-271eeb633d27",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "add_keyword",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "add_keyword"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "153b5271-bcd4-5b6c-9515-5636b8f3d072",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "remove_keyword",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "remove_keyword"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "f965339e-451f-5990-ad4f-7312554efc89",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "trigger_research",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "trigger_research"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "6950ab21-0812-5abd-b44b-7795c5e9426c",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "trigger_report",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "trigger_report"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "6b971d18-332f-56cd-97fc-db9a3e723c97",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "get_health",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "get_health"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      }
+    },
+    {
+      "id": "e79191cd-70f8-5a43-bde5-71a50849b040",
+      "name": "Add or Update Topic",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        840,
+        80
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH up AS (\n  INSERT INTO research_topics (slug, name, description, priority_weight, enabled)\n  VALUES (lower(regexp_replace($1, '[^a-zA-Z0-9]+', '-', 'g')), $1, $2, LEAST(5.0, GREATEST(0.1, COALESCE($3::numeric, 1.0))), TRUE)\n  ON CONFLICT (name) DO UPDATE SET enabled = TRUE, priority_weight = EXCLUDED.priority_weight, updated_at = NOW()\n  RETURNING topic_id, name, priority_weight\n),\naud AS (\n  INSERT INTO audit_logs (actor, action, target_table, target_id, new_value)\n  SELECT $4, 'add_topic', 'research_topics', topic_id::text, to_jsonb(up) FROM up\n)\nSELECT 200 AS http_status, jsonb_build_object('ok', true, 'topic', to_jsonb(up)) AS body FROM up;",
+        "options": {
+          "queryReplacement": "={{ [$json.payload.name, $json.payload.description || '', $json.payload.priority_weight || 1.0, $json.actor] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "117c13e4-fb87-5529-8b04-bc13e28045f5",
+      "name": "Disable Topic",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        840,
+        190
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upd AS (\n  UPDATE research_topics SET enabled = FALSE, updated_at = NOW() WHERE name = $1 OR slug = $1 RETURNING topic_id, name\n),\naud AS (\n  INSERT INTO audit_logs (actor, action, target_table, target_id, new_value)\n  SELECT $2, 'remove_topic', 'research_topics', topic_id::text, '{\"enabled\": false}'::jsonb FROM upd\n)\nSELECT 200 AS http_status, jsonb_build_object('ok', true, 'disabled', COALESCE((SELECT jsonb_agg(upd) FROM upd), '[]'::jsonb)) AS body;",
+        "options": {
+          "queryReplacement": "={{ [$json.payload.name || $json.payload.slug, $json.actor] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "e2ac969a-0ab8-59d8-8078-83cb359f7a64",
+      "name": "Enable or Disable Source",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        840,
+        300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upd AS (\n  UPDATE sources SET enabled = $2::boolean, updated_at = NOW() WHERE source_name = $1 RETURNING source_id, source_name, enabled\n),\naud AS (\n  INSERT INTO audit_logs (actor, action, target_table, target_id, new_value)\n  SELECT $3, 'toggle_source', 'sources', source_id::text, to_jsonb(upd) FROM upd\n)\nSELECT 200 AS http_status, jsonb_build_object('ok', true, 'source', COALESCE((SELECT to_jsonb(upd) FROM upd LIMIT 1), 'null'::jsonb)) AS body;",
+        "options": {
+          "queryReplacement": "={{ [$json.payload.source_name, Boolean($json.payload.enabled), $json.actor] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "3abe35e8-7ee3-5d7b-a81e-de78f2506076",
+      "name": "Add Monitored Entity",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        840,
+        410
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins AS (\n  INSERT INTO monitored_entities (entity_type, name, canonical_identifier, website_url, priority_weight, enabled)\n  VALUES ($1, $2, lower(regexp_replace($3, '\\s+', '-', 'g')), NULLIF($4,''), LEAST(5.0, GREATEST(0.1, COALESCE($5::numeric, 1.2))), TRUE)\n  ON CONFLICT (entity_type, canonical_identifier) DO UPDATE SET enabled = TRUE, priority_weight = EXCLUDED.priority_weight, updated_at = NOW()\n  RETURNING entity_id, entity_type, name, canonical_identifier\n),\naud AS (\n  INSERT INTO audit_logs (actor, action, target_table, target_id, new_value)\n  SELECT $6, 'add_monitored_entity', 'monitored_entities', entity_id::text, to_jsonb(ins) FROM ins\n)\nSELECT 200 AS http_status, jsonb_build_object('ok', true, 'entity', to_jsonb(ins)) AS body FROM ins;",
+        "options": {
+          "queryReplacement": "={{ [$json.payload.entity_type || 'company', $json.payload.name, $json.payload.canonical_identifier || $json.payload.name, $json.payload.website_url || '', $json.payload.priority_weight || 1.2, $json.actor] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "60d173f5-b2e7-5972-8f55-32ec42efe7f9",
+      "name": "Update Runtime Configuration",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        840,
+        520
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH existing AS (\n  SELECT config_key, config_value, requires_approval FROM configuration WHERE config_key = $1\n),\nupd AS (\n  UPDATE configuration\n  SET config_value = $2::jsonb, updated_by = $3, updated_at = NOW()\n  WHERE config_key = $1 AND requires_approval = FALSE\n  RETURNING config_key, config_value\n),\naud AS (\n  INSERT INTO audit_logs (actor, action, target_table, target_id, previous_value, new_value, approval_status, reason)\n  SELECT $3, 'update_config', 'configuration', e.config_key, e.config_value, $2::jsonb,\n         CASE WHEN e.requires_approval THEN 'pending' ELSE 'auto_applied' END,\n         CASE WHEN e.requires_approval THEN 'Approval required before applying sensitive configuration change' ELSE 'Applied via admin webhook' END\n  FROM existing e\n  RETURNING audit_id, approval_status\n)\nSELECT\n  CASE\n    WHEN NOT EXISTS (SELECT 1 FROM existing) THEN 404\n    WHEN (SELECT requires_approval FROM existing LIMIT 1) THEN 202\n    ELSE 200\n  END AS http_status,\n  CASE\n    WHEN NOT EXISTS (SELECT 1 FROM existing) THEN jsonb_build_object('ok', false, 'error', 'Unknown config_key')\n    WHEN (SELECT requires_approval FROM existing LIMIT 1) THEN jsonb_build_object('ok', true, 'status', 'pending_approval', 'audit_id', (SELECT audit_id FROM aud LIMIT 1), 'message', 'Sensitive config change logged as pending; call approve_config_change with audit_id to apply.')\n    ELSE jsonb_build_object('ok', true, 'status', 'applied', 'config', (SELECT to_jsonb(upd) FROM upd LIMIT 1))\n  END AS body;",
+        "options": {
+          "queryReplacement": "={{ [$json.payload.config_key, JSON.stringify($json.payload.config_value || {}), $json.actor] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "57acc016-2693-5319-a0c4-500424618f22",
+      "name": "Trigger Manual Research (WF 05)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        840,
+        630
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_05",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "c2d3f844-1451-52b6-bf68-fe0b04aebbb3",
+      "name": "Trigger Manual Daily Report (WF 15)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        840,
+        740
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_ID_15",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "5af722f9-c787-59f6-82f5-e4cfc5924a5d",
+      "name": "Fetch Live System Health",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        840,
+        850
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT 200 AS http_status, jsonb_build_object('ok', true, 'health', to_jsonb(h)) AS body FROM v_system_health_latest h;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "008090af-ae6c-565b-af85-e20d1a1908cf",
+      "name": "Format Trigger Accepted",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        680
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "return [{ json: { http_status: 202, body: { ok: true, message: 'Workflow triggered asynchronously' } } }];"
+      }
+    },
+    {
+      "id": "f2b8423b-52c6-57e5-984b-75bbd4bc0cae",
+      "name": "Respond Admin JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1380,
+        440
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.body || (Object.keys($json || {}).length ? $json : { ok: false, error: 'Record not found' })) }}",
+        "options": {
+          "responseCode": "={{ $json.http_status || (Object.keys($json || {}).length ? 200 : 404) }}"
+        }
+      }
+    },
+    {
+      "id": "07e445c4-2dd5-5cd5-9ce9-6c9759a8a0bc",
+      "name": "Approve Pending Config Change",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        840,
+        960
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH pend AS (\n  SELECT audit_id, target_id AS config_key, new_value\n  FROM audit_logs\n  WHERE audit_id = $1::bigint AND target_table = 'configuration' AND approval_status = 'pending'\n),\nupd_cfg AS (\n  UPDATE configuration c\n  SET config_value = p.new_value, updated_by = $2, updated_at = NOW()\n  FROM pend p\n  WHERE c.config_key = p.config_key\n  RETURNING c.config_key, c.config_value\n),\nupd_aud AS (\n  UPDATE audit_logs\n  SET approval_status = 'approved', reason = COALESCE(reason, '') || ' | Approved by ' || $2\n  WHERE audit_id IN (SELECT audit_id FROM pend)\n  RETURNING audit_id\n)\nSELECT\n  CASE WHEN EXISTS (SELECT 1 FROM upd_cfg) THEN 200 ELSE 404 END AS http_status,\n  CASE WHEN EXISTS (SELECT 1 FROM upd_cfg)\n       THEN jsonb_build_object('ok', true, 'approved_audit_id', (SELECT audit_id FROM upd_aud LIMIT 1), 'config', (SELECT to_jsonb(upd_cfg) FROM upd_cfg LIMIT 1))\n       ELSE jsonb_build_object('ok', false, 'error', 'Pending configuration audit_id not found')\n  END AS body;",
+        "options": {
+          "queryReplacement": "={{ [$json.payload.audit_id, $json.actor] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "2675d209-13bc-57df-861a-49832ff6177d",
+      "name": "Add Research Keyword",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        840,
+        1080
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH t AS (SELECT topic_id FROM research_topics WHERE name = $1 OR slug = $1 LIMIT 1),\nins AS (\n  INSERT INTO research_keywords (topic_id, keyword, keyword_type, weight, enabled)\n  SELECT t.topic_id, $2, $3, LEAST(5.0, GREATEST(0.0, COALESCE($4::numeric, 1.0))), TRUE FROM t\n  ON CONFLICT (topic_id, keyword, keyword_type) DO UPDATE SET enabled = TRUE, weight = EXCLUDED.weight\n  RETURNING keyword_id, topic_id, keyword, keyword_type, weight\n),\naud AS (\n  INSERT INTO audit_logs (actor, action, target_table, target_id, new_value)\n  SELECT $5, 'add_keyword', 'research_keywords', keyword_id::text, to_jsonb(ins) FROM ins\n)\nSELECT\n  CASE WHEN EXISTS (SELECT 1 FROM ins) THEN 200 ELSE 404 END AS http_status,\n  CASE WHEN EXISTS (SELECT 1 FROM ins)\n       THEN jsonb_build_object('ok', true, 'keyword', (SELECT to_jsonb(ins) FROM ins LIMIT 1))\n       ELSE jsonb_build_object('ok', false, 'error', 'Topic not found for add_keyword')\n  END AS body;",
+        "options": {
+          "queryReplacement": "={{ [$json.payload.topic_name, $json.payload.keyword, $json.payload.keyword_type || 'search_query', $json.payload.weight || 1.0, $json.actor] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "e7f0edd8-c54b-5b76-b045-badfe8c398c1",
+      "name": "Disable Research Keyword",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        840,
+        1200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upd AS (\n  UPDATE research_keywords SET enabled = FALSE WHERE keyword = $1 RETURNING keyword_id, keyword, keyword_type\n),\naud AS (\n  INSERT INTO audit_logs (actor, action, target_table, target_id, new_value)\n  SELECT $2, 'remove_keyword', 'research_keywords', keyword_id::text, '{\"enabled\": false}'::jsonb FROM upd\n)\nSELECT 200 AS http_status, jsonb_build_object('ok', true, 'disabled', COALESCE((SELECT jsonb_agg(upd) FROM upd), '[]'::jsonb)) AS body;",
+        "options": {
+          "queryReplacement": "={{ [$json.payload.keyword, $json.actor] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "852c15a8-03bd-58b0-a480-0bce03e9e1fe",
+      "name": "Format Admin DB Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        960
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const err = $input.first()?.json || {};\nreturn [{ json: { http_status: 500, body: { ok: false, error: String(err.message || err.error?.message || 'Database operation failed').slice(0, 400) } } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Admin Webhook (Header Auth)": {
+      "main": [
+        [
+          {
+            "node": "Validate Admin Action & Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Admin Action & Payload": {
+      "main": [
+        [
+          {
+            "node": "Route Admin Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Admin Action": {
+      "main": [
+        [
+          {
+            "node": "Add or Update Topic",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Disable Topic",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Enable or Disable Source",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Add Monitored Entity",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Runtime Configuration",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Approve Pending Config Change",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Add Research Keyword",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Disable Research Keyword",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Trigger Manual Research (WF 05)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Trigger Manual Daily Report (WF 15)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Live System Health",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Admin JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add or Update Topic": {
+      "main": [
+        [
+          {
+            "node": "Respond Admin JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Admin DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Disable Topic": {
+      "main": [
+        [
+          {
+            "node": "Respond Admin JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Admin DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enable or Disable Source": {
+      "main": [
+        [
+          {
+            "node": "Respond Admin JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Admin DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add Monitored Entity": {
+      "main": [
+        [
+          {
+            "node": "Respond Admin JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Admin DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Runtime Configuration": {
+      "main": [
+        [
+          {
+            "node": "Respond Admin JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Admin DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Live System Health": {
+      "main": [
+        [
+          {
+            "node": "Respond Admin JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Admin DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Manual Research (WF 05)": {
+      "main": [
+        [
+          {
+            "node": "Format Trigger Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Trigger Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Manual Daily Report (WF 15)": {
+      "main": [
+        [
+          {
+            "node": "Format Trigger Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Trigger Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Trigger Accepted": {
+      "main": [
+        [
+          {
+            "node": "Respond Admin JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approve Pending Config Change": {
+      "main": [
+        [
+          {
+            "node": "Respond Admin JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Admin DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add Research Keyword": {
+      "main": [
+        [
+          {
+            "node": "Respond Admin JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Admin DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Disable Research Keyword": {
+      "main": [
+        [
+          {
+            "node": "Respond Admin JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Admin DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Admin DB Error": {
+      "main": [
+        [
+          {
+            "node": "Respond Admin JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "REPLACE_WITH_WORKFLOW_ID_21",
+    "executionTimeout": 300
+  },
+  "versionId": "e0155806-f362-5d1c-a25d-999e906ddf5c",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Governance"
+    }
+  ]
+}

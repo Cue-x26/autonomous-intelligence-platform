@@ -1,0 +1,292 @@
+{
+  "generated_at_utc": "2026-12-02T03:22:24.808020+00:00",
+  "environment": {
+    "python3": true,
+    "bash": true,
+    "node_js": false,
+    "postgres_live": false,
+    "n8n_live": false,
+    "docker_live": false,
+    "external_apis_live": false
+  },
+  "summary": {
+    "total_checks": 30,
+    "passed": 30,
+    "failed": 0,
+    "critical_failures": 0,
+    "high_failures": 0,
+    "medium_failures": 0
+  },
+  "results": [
+    {
+      "id": "T1.1",
+      "domain": "n8n Node Compatibility",
+      "title": "WF 06 SplitInBatches loop aggregation",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Uses runIndex iteration across all loop runs.",
+      "recommendation": ""
+    },
+    {
+      "id": "T1.2",
+      "domain": "n8n Node Compatibility",
+      "title": "HTTP Request v4.2 HTML/XML responseFormat",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Explicit text responseFormat configured.",
+      "recommendation": ""
+    },
+    {
+      "id": "T1.3",
+      "domain": "n8n Node Compatibility",
+      "title": "WF 24 disabled source guard",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Guards missing source_id.",
+      "recommendation": ""
+    },
+    {
+      "id": "T1.4",
+      "domain": "n8n Node Compatibility",
+      "title": "emailSend v2.1 & respondToWebhook v1.1 parameter schema contract",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "emailSend v2.1 keys verified (['emailFormat', 'fromEmail', 'html', 'options', 'subject', 'toEmail']); respondToWebhook v1.1 uses respondWith='json' with JSON.stringify() body and dynamic options.responseCode expression.",
+      "recommendation": ""
+    },
+    {
+      "id": "T2.1",
+      "domain": "Gemini API",
+      "title": "Embedding model lifecycle check",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Uses current gemini-embedding-001.",
+      "recommendation": ""
+    },
+    {
+      "id": "T2.2",
+      "domain": "Gemini API",
+      "title": "Gemini 2.5 thinking budget & maxOutputTokens",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "All Gemini calls configure thinkingConfig or ample maxOutputTokens.",
+      "recommendation": ""
+    },
+    {
+      "id": "T2.3",
+      "domain": "Gemini API",
+      "title": "Gemini thoughtsTokenCount cost tracking",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Includes thoughtsTokenCount.",
+      "recommendation": ""
+    },
+    {
+      "id": "T2.4",
+      "domain": "Gemini API",
+      "title": "Mock Gemini JSON extraction & failure-classification simulation (6 edge cases)",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "All 6 mock Gemini payload shapes (clean, markdown-fenced, prose-wrapped, truncated MAX_TOKENS, empty content, safety-blocked) behaved as expected.",
+      "recommendation": ""
+    },
+    {
+      "id": "T3.1",
+      "domain": "Brave Search API",
+      "title": "Brave Search API v1 endpoint, X-Subscription-Token Header Auth & query params contract",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Both 01 and 06 target GET https://api.search.brave.com/res/v1/web/search with httpHeaderAuth ('Brave Search API Header Auth' -> X-Subscription-Token), count<=10 (max 20), offset<=2 (max 9), freshness, text_decorations=false, extra_snippets=true (ignored gracefully on Free plans).",
+      "recommendation": ""
+    },
+    {
+      "id": "T3.2",
+      "domain": "Brave Search API",
+      "title": "Mock Brave API response unpacking (paid extra_snippets, free plan, empty results)",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Paid unpack count=1, free unpack count=1, empty unpack count=0.",
+      "recommendation": ""
+    },
+    {
+      "id": "T4.1",
+      "domain": "PostgreSQL",
+      "title": "Pinned n8nio/n8n:2.45.4 Postgres v2.5 queryReplacement comma-splitting fix (n8n #40022)",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Pinned n8nio/n8n:2.45.4 (>= 2.45.4, which includes the fix for n8n-io/n8n#40022 preserving comma-containing strings in Postgres v2.5 queryReplacement across 55 parameterized nodes). Still requires Gate B live comma smoke test on VPS.",
+      "recommendation": ""
+    },
+    {
+      "id": "T4.2",
+      "domain": "PostgreSQL",
+      "title": "WF 13 COALESCE NULLIF check",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Uses NULLIF($2, '').",
+      "recommendation": ""
+    },
+    {
+      "id": "T4.3",
+      "domain": "PostgreSQL",
+      "title": "WF 22 Postgres alwaysOutputData check",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "All WF 22 Postgres nodes set alwaysOutputData.",
+      "recommendation": ""
+    },
+    {
+      "id": "T4.4",
+      "domain": "PostgreSQL",
+      "title": "Seed data configuration keys parity vs all workflow SQL lookups",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "All 9 config_key values queried by workflows (alert_thresholds, dedup_thresholds, email_recipients, feedback_learning_bounds, intelligence_score_weights, llm_pricing_usd_per_1m, operational_limits, triage_research_threshold, triage_weights) exist in database/seed_data.sql.",
+      "recommendation": ""
+    },
+    {
+      "id": "T4.5",
+      "domain": "PostgreSQL",
+      "title": "node-postgres NUMERIC/BIGINT string-to-Number coercion safety",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "No raw .toFixed() calls on uncoerced PostgreSQL NUMERIC/BIGINT fields detected; numeric arithmetic wraps DB values in Number(...).",
+      "recommendation": ""
+    },
+    {
+      "id": "T5.1",
+      "domain": "Execute Sub-workflow",
+      "title": "All 17 executeWorkflow v1.2 callers & all sub-workflow triggers match passthrough contract",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Verified 17/17 executeWorkflow nodes use mappingMode='autoMapInputData' and all executeWorkflowTrigger v1.1 nodes use inputSource='passthrough'; 02->03 uses mode='each'.",
+      "recommendation": ""
+    },
+    {
+      "id": "T5.2",
+      "domain": "Execute Sub-workflow",
+      "title": "WF 02 single-exit return contract",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Single convergence path.",
+      "recommendation": ""
+    },
+    {
+      "id": "T6.1",
+      "domain": "Schedule & Timezone",
+      "title": "All 11 scheduleTrigger v1.2 cron/interval rules & Asia/Kolkata timezone settings",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Verified 13 Schedule Trigger nodes across 24 workflows (all 5-field cron or integer intervals, timezone='Asia/Kolkata', matching docker-compose GENERIC_TIMEZONE & TZ).",
+      "recommendation": ""
+    },
+    {
+      "id": "T6.2",
+      "domain": "Schedule & Timezone",
+      "title": "WF 12 IST snapshot_date alignment",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Uses Asia/Kolkata date.",
+      "recommendation": ""
+    },
+    {
+      "id": "T7.1",
+      "domain": "Error Handling & Recovery",
+      "title": "WF 05 lease safety",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Per-job lease renewal present.",
+      "recommendation": ""
+    },
+    {
+      "id": "T7.2",
+      "domain": "Error Handling & Recovery",
+      "title": "WF 19 requeue logic",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Resets attempt_count and resolves all target types.",
+      "recommendation": ""
+    },
+    {
+      "id": "T7.3",
+      "domain": "Error Handling & Recovery",
+      "title": "WF 18/21 transactional outbox sending_started_at lease & exponential backoff math",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Verified sending_started_at stamp/clear in WF 18, reaper check in WF 21, and backoff schedule across attempts 1..5: [5, 15, 45, 135, 405] minutes.",
+      "recommendation": ""
+    },
+    {
+      "id": "T8.1",
+      "domain": "Email Formatting & Delivery",
+      "title": "Mock XSS & javascript: href sanitization test across all 6 HTML email builders",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Mock XSS payload escaped cleanly (no raw <script>, javascript: -> '#', https query ampersands escaped). Note:  omit single-quote (&#39;) escaping (low risk since HTML attributes use double quotes).",
+      "recommendation": ""
+    },
+    {
+      "id": "T8.2",
+      "domain": "Email Formatting & Delivery",
+      "title": "WF 15 Daily Digest 10-section HTML structure & Agent 9 persisted fields",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Verified 10/10 numbered HTML sections and end-to-end SQL -> HTML wiring for technical_implications, business_implications, and watchlist_items_json.",
+      "recommendation": ""
+    },
+    {
+      "id": "T9.1",
+      "domain": "Docker & Deployment",
+      "title": "Deployment files completeness check",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "All 8 deployment files exist on disk.",
+      "recommendation": ""
+    },
+    {
+      "id": "T9.2",
+      "domain": "Docker & Deployment",
+      "title": "Docker Compose networking, volume persistence, healthchecks & initdb schema order",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Verified 7/7 compose/init invariants: pg_unexposed, n8n_localhost_only, crypto_allowlist, named_volumes_4, initdb_migrations_mount, n8n_depends_pg_healthy, n8n_internal_created_in_mig001",
+      "recommendation": ""
+    },
+    {
+      "id": "T9.3",
+      "domain": "Docker & Deployment",
+      "title": "Shell (bash -n) and Python (py_compile) syntax verification on ops scripts",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Passed bash -n on backup.sh, restore.sh, healthcheck.sh and python3 -m py_compile on link_workflows.py & validate_platform.py.",
+      "recommendation": ""
+    },
+    {
+      "id": "T10.1",
+      "domain": "VPS Reliability & Cost",
+      "title": "Duplicate-event research prevention (DB partial unique index + WF 04 pre-triage skip)",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Verified uq_research_jobs_active_event in schema.sql/005_vps_optimization.sql and skip_dup_events CTE in WF 04 preventing redundant Gemini triage/research on clustered events.",
+      "recommendation": ""
+    },
+    {
+      "id": "T10.2",
+      "domain": "VPS Reliability & Cost",
+      "title": "Daily LLM spend cap, Agent 1 short-circuit & Retry-After backoff integration",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Verified rolling 24h max_daily_llm_cost_usd guard in WF 04 & WF 05, Agent 1 short-circuit in WF 05 (avoids 5 wasted Gemini calls), and Retry-After seconds respected in backoff SQL.",
+      "recommendation": ""
+    },
+    {
+      "id": "T10.3",
+      "domain": "VPS Reliability & Cost",
+      "title": "Single-VPS resource bounds (timeouts, quiet polling, daily DB pruning, PG tuning, zero Redis)",
+      "status": "PASS",
+      "severity": "INFO",
+      "evidence": "Verified executionTimeout on 24/24 workflows, saveDataSuccessExecution='none' on 18/20/21, 03:00 IST daily storage pruning in WF 21, PG 256MB shared_buffers + N8N_CONCURRENCY_PRODUCTION_LIMIT=5, zero Redis.",
+      "recommendation": ""
+    }
+  ]
+}

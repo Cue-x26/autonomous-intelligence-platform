@@ -1,0 +1,211 @@
+{
+  "name": "21 - Error Monitoring & Recovery Engine",
+  "nodes": [
+    {
+      "id": "95ddbe4b-9a67-51df-be5a-8f5f5692e969",
+      "name": "Global Workflow Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        220
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "675a0c93-4254-5d49-a996-5e8a99451bf9",
+      "name": "Every 15 Min Stuck-Job Lease Reaper",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        520
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fb61de58-5c6e-58ad-9e6e-2db375052f21",
+      "name": "Categorize Workflow Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const e = $input.first()?.json || {};\nconst wfName = e.workflow?.name || 'unknown_workflow';\nconst wfId = e.workflow?.id || '';\nconst execId = e.execution?.id || '';\nconst nodeName = e.execution?.lastNodeExecuted || 'unknown_node';\nconst msg = String(e.execution?.error?.message || e.message || 'Unknown error').slice(0, 1500);\nconst low = msg.toLowerCase();\nlet cat = 'unknown', retryable = false;\nif (low.includes('429') || low.includes('rate limit') || low.includes('quota')) { cat = 'rate_limit'; retryable = true; }\nelse if (low.includes('401') || low.includes('403') || low.includes('unauthorized') || low.includes('api key')) { cat = 'auth_failure'; retryable = false; }\nelse if (low.includes('timeout') || low.includes('econnreset') || low.includes('502') || low.includes('503') || low.includes('504')) { cat = 'transient_http'; retryable = true; }\nelse if (low.includes('json') || low.includes('parse')) { cat = 'malformed_ai'; retryable = true; }\nelse if (low.includes('postgres') || low.includes('connection refused') || low.includes('deadlock')) { cat = 'db_error'; retryable = true; }\nelse if (low.includes('400') || low.includes('validation')) { cat = 'validation_error'; retryable = false; }\n\nconst esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');\nconst alertHtml = `<h2>Workflow Failure Detected</h2><p><strong>Workflow:</strong> ${esc(wfName)}<br/><strong>Node:</strong> ${esc(nodeName)}<br/><strong>Category:</strong> ${esc(cat)}<br/><strong>Execution:</strong> ${esc(execId)}</p><pre>${esc(msg.slice(0, 600))}</pre>`;\nreturn [{ json: {\n  wf_id: wfId, wf_name: wfName, exec_id: execId, node_name: nodeName,\n  error_category: cat, is_retryable: retryable, error_message: msg,\n  alert_key: `wferr-${wfName.slice(0,20)}-${cat}-${new Date().toISOString().slice(0, 13)}`,\n  alert_html: alertHtml,\n  recipient: $env.SMTP_TO_EMAIL || 'owner@example.com'\n} }];"
+      }
+    },
+    {
+      "id": "2564f84e-9d5d-5e8b-befb-c0ddc0baa6fd",
+      "name": "Log Error & Queue Failure Alert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        580,
+        220
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins_err AS (\n  INSERT INTO workflow_errors (workflow_id, workflow_name, execution_id, node_name, error_category, is_retryable, error_message)\n  VALUES ($1, $2, $3, $4, $5, $6::boolean, $7)\n  RETURNING error_id\n),\nins_alert AS (\n  INSERT INTO report_outbox (idempotency_key, report_type, recipient, subject, content, status)\n  SELECT $8, 'workflow_failure_alert',\n         COALESCE(NULLIF((SELECT config_value->>'alerts' FROM configuration WHERE config_key = 'email_recipients'), 'CHANGE_ME@example.com'), $9),\n         '[AIP WORKFLOW ERROR] ' || $2 || ' (' || $5 || ')',\n         $10,\n         'pending'\n  WHERE $5 IN ('auth_failure', 'db_error', 'permanent', 'unknown')\n  ON CONFLICT (idempotency_key) DO NOTHING\n)\nSELECT error_id FROM ins_err;",
+        "options": {
+          "queryReplacement": "={{ [$json.wf_id, $json.wf_name, $json.exec_id, $json.node_name, $json.error_category, $json.is_retryable, $json.error_message, $json.alert_key, $json.recipient, $json.alert_html] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "70979ee4-4500-57df-b3c0-8a9c7b0e4772",
+      "name": "Error Recorded",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        880,
+        220
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "c64bc493-2cd5-568c-a119-c3c333a7c797",
+      "name": "Recover Stuck Jobs & Release Stale Claims",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        280,
+        520
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH reaped_jobs AS (\n  UPDATE research_jobs\n  SET status = CASE WHEN attempt_count >= max_attempts THEN 'dead_letter' ELSE 'retry_scheduled' END,\n      locked_until = NULL,\n      last_error = COALESCE(last_error, 'Worker lease expired (crash/timeout recovery)'),\n      error_category = 'lease_timeout',\n      next_attempt_at = NOW() + INTERVAL '5 minutes',\n      updated_at = NOW()\n  WHERE status = 'processing' AND locked_until < NOW()\n  RETURNING job_id, status\n),\nreaped_triage AS (\n  UPDATE articles\n  SET status = 'new', updated_at = NOW()\n  WHERE status = 'triage_claimed' AND updated_at < NOW() - INTERVAL '30 minutes'\n  RETURNING id\n),\nreaped_outbox AS (\n  UPDATE report_outbox\n  SET status = 'retry_scheduled', sending_started_at = NULL, next_attempt_at = NOW() + INTERVAL '5 minutes'\n  WHERE status = 'sending' AND COALESCE(sending_started_at, created_at) < NOW() - INTERVAL '20 minutes'\n  RETURNING report_id\n),\n-- Daily bounded storage-pruning window (runs once/day during 03:00-03:14 Asia/Kolkata)\nis_maint_window AS (\n  SELECT (EXTRACT(HOUR FROM (NOW() AT TIME ZONE 'Asia/Kolkata')) = 3\n      AND EXTRACT(MINUTE FROM (NOW() AT TIME ZONE 'Asia/Kolkata')) < 15) AS run_prune\n),\npruned_fetch_logs AS (\n  DELETE FROM source_fetch_logs\n  WHERE (SELECT run_prune FROM is_maint_window)\n    AND started_at < NOW() - INTERVAL '30 days'\n  RETURNING fetch_log_id\n),\npruned_health AS (\n  DELETE FROM system_health\n  WHERE (SELECT run_prune FROM is_maint_window)\n    AND checked_at < NOW() - INTERVAL '30 days'\n  RETURNING health_id\n),\npruned_errors AS (\n  DELETE FROM workflow_errors\n  WHERE (SELECT run_prune FROM is_maint_window)\n    AND resolved = TRUE AND created_at < NOW() - INTERVAL '30 days'\n  RETURNING error_id\n),\ntrimmed_agent_outputs AS (\n  UPDATE agent_runs\n  SET output_json = NULL\n  WHERE (SELECT run_prune FROM is_maint_window)\n    AND output_json IS NOT NULL AND created_at < NOW() - INTERVAL '30 days'\n  RETURNING run_id\n),\npruned_outbox AS (\n  DELETE FROM report_outbox\n  WHERE (SELECT run_prune FROM is_maint_window)\n    AND status = 'sent' AND sent_at < NOW() - INTERVAL '90 days'\n  RETURNING report_id\n),\ntrimmed_low_articles AS (\n  UPDATE articles\n  SET content = NULL\n  WHERE (SELECT run_prune FROM is_maint_window)\n    AND status IN ('triaged_low', 'deduplicated')\n    AND content IS NOT NULL\n    AND discovered_at < NOW() - INTERVAL '90 days'\n  RETURNING id\n)\nSELECT\n  (SELECT COUNT(*) FROM reaped_jobs) AS jobs_recovered,\n  (SELECT COUNT(*) FROM reaped_triage) AS triage_released,\n  (SELECT COUNT(*) FROM reaped_outbox) AS outbox_released,\n  (SELECT COUNT(*) FROM pruned_fetch_logs) AS fetch_logs_pruned,\n  (SELECT COUNT(*) FROM pruned_health) AS health_rows_pruned,\n  (SELECT COUNT(*) FROM trimmed_agent_outputs) AS agent_payloads_trimmed,\n  (SELECT COUNT(*) FROM pruned_outbox) AS old_outbox_pruned;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_AIP",
+          "name": "AIP PostgreSQL"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "6fc7570a-81c2-5c28-8cf3-105cc5d999d4",
+      "name": "Reaper Complete",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        580,
+        520
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Global Workflow Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Categorize Workflow Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Categorize Workflow Error": {
+      "main": [
+        [
+          {
+            "node": "Log Error & Queue Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error & Queue Failure Alert": {
+      "main": [
+        [
+          {
+            "node": "Error Recorded",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Recorded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 15 Min Stuck-Job Lease Reaper": {
+      "main": [
+        [
+          {
+            "node": "Recover Stuck Jobs & Release Stale Claims",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recover Stuck Jobs & Release Stale Claims": {
+      "main": [
+        [
+          {
+            "node": "Reaper Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": 300
+  },
+  "versionId": "24e7b693-3b42-5a14-a7eb-c51cae143118",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "aip-platform-v1"
+  },
+  "tags": [
+    {
+      "name": "AIP"
+    },
+    {
+      "name": "Observability"
+    }
+  ]
+}
